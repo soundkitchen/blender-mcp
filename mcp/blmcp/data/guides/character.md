@@ -74,14 +74,21 @@ or foot has and where they point, how wide a part is at its base).
 
    Write the list down in full: the images may not stay in your context (see *Image budget*
    below), the list does.
-3. **Compare after large changes and at the end**, going through the list item by item.
+3. **Compare after large changes and at the end**: the listed items, and every difference
+   the comparison shows.
    Fix what doesn't match: the topology checks don't tell whether the shape is right.
    The first comparison usually finds many differences: a cage placed from a few rings is
    a start, the shape comes from these rounds of comparing and fixing.
-   * Write each round down as a table: every listed item, its value on the references, on
-     the model, and the change you make. Change the shape and compare again, until every
-     item matches or a round no longer improves any: then stop, and report the last table
-     with the items left and why (e.g. not measurable on the photos).
+   * Write each round down as a table with a row for every listed item and for every
+     difference the comparison shows: each entry of `differences` (see below) and each
+     difference you see in the images, listed or not (e.g. the shape of an ear). Give each
+     row its value on the references, on the model, and the change you make.
+   * A row is done when it matches, or when you write down what on the photo explains it
+     (e.g. "the photo's front paw steps forward, the model's stands"). "Pose" or
+     "perspective" without such a reason doesn't close a row: fix the shape.
+   * Change the shape and compare again, until every row is done or a round no longer
+     improves any: then stop, and report the last table with the rows left and why (e.g.
+     not measurable on the photos).
    * Open again the photos of the parts the round compares (the contact sheet to pick them),
      rather than relying on what you remember of them: only those, so the round stays within
      the *Image budget*.
@@ -91,18 +98,25 @@ or foot has and where they point, how wide a part is at its base).
      on and match the view: a side photo with `RIGHT` or `LEFT` (the one where the model
      faces the same way as the subject), a front photo with `FRONT`. Pass the subject's box
      in the photo (`subject_box`, pixels from the top left of the file: the photo as you
-     view it may be scaled down, convert to the file's size). Photos are in perspective:
-     small differences near the outline are expected, a part too thin or too thick, a
-     narrowing where it joins the body or a different outline of the head are the model's.
+     view it may be scaled down, convert to the file's size). Perspective only shifts the
+     outline slightly: a part too thin or too thick, a narrowing where it joins the body or
+     a different outline of the head are the model's.
+   * Remove the photo's background with your own tools whenever you can (into a PNG with
+     transparency, in the temporary directory) and pass that file instead: the box comes
+     from it, and the info lists the `differences`, the largest first. A `model_only` part
+     is where the model sticks out (too wide or too long), a `reference_only` part where it
+     falls short; each has its range in object coordinates and its `thickness`. Make each
+     one a row, named by the part of the body at that range, e.g. "`model_only`, y 0.08 to
+     0.17, z 0 to 0.20, 5 cm thick: the back of the thigh is too thick". The thin strips
+     along the outline that perspective causes are summed up apart, in
+     `minor_differences`. Don't install software to remove the background: without it,
+     write a row for each difference the image shows.
    * Then compare part by part, the parts that matter first (head, where limbs join the
      body, hands or feet): a `subject_box` around the part in the photo with
-     `bounds_min`/`bounds_max` around the same part of the model. Write what you see into
-     the table, e.g. a part's width at its base against the photo's.
-   * When you can remove a photo's background with your own tools (into a PNG with
-     transparency, in the temporary directory), pass that file instead: the box comes from
-     it, and the info gives `overlap` and, per band (`rows` top down, `columns` left to
-     right, each with its `range` in object coordinates), where the model is too wide
-     (`model_only`) or too narrow (`reference_only`). Don't install software for it.
+     `bounds_min`/`bounds_max` around the same part of the model, and rows for what it
+     shows, e.g. a part's width at its base against the photo's. Compare a photo in
+     another pose (a leg stepping forward, the head turned) this way too, only the parts
+     in the same pose: as a whole, its differences come from the pose.
    * Measure the listed numbers on the model too, positions of features included, and
      compare them with the references' numbers. Measure the result after modifiers, like
      the references show it: the whole object with `bounds_world` of
@@ -239,8 +253,9 @@ if tried.users == 0:
    `bounds_min`/`bounds_max`), add edge loops where a shape needs more detail
    (`subd.insert_loop`, then `subd.scale_loop`), move broad areas with `subd.move_smooth`
    and sharpen edges with `subd.set_crease` (see *Helpers*).
-8. **Compare with the references**, item by item in a table (see *References*), fix what
-   differs and compare again, until the items match or stop improving.
+8. **Compare with the references**, in a table with a row per listed item and per
+   difference found (see *References*), fix what differs and compare again, until the rows
+   are done or stop improving.
 9. **Ground contact.** Subdivision shrinks the shape: check the lowest point after modifiers
    (`bounds_world` of `get_object_geometry_summary`) and move the cage so it touches the
    ground or its support, see *Ground contact* below. Check it again after changing the shape.

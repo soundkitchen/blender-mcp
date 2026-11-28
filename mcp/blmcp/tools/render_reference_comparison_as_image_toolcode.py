@@ -62,8 +62,9 @@ class Result(NamedTuple):
     overlap: float | None = None
     model_only: float | None = None
     reference_only: float | None = None
-    rows: list[dict[str, Any]] | None = None
-    columns: list[dict[str, Any]] | None = None
+    differences: list[dict[str, Any]] | None = None
+    differences_omitted: int | None = None
+    minor_differences: dict[str, float] | None = None
     message: str | None = None
 
 
@@ -130,8 +131,13 @@ _ALPHA_THRESHOLD = 0.5
 # A reference has a transparent background when at least this fraction of the subject's box
 # is transparent: a few transparent pixels (rounded corners, a window's shadow) are not enough.
 _TRANSPARENT_FRACTION_MIN = 0.05
-# The number of bands the silhouettes are split in, along each screen axis.
-_BANDS = 10
+# Differences thinner than this fraction of the subject's longer side are minor (e.g. strips
+# along the outline from the reference's perspective), they are summed up rather than listed.
+_THIN_FRACTION = 0.02
+# Differences smaller than this fraction of the subject's area are minor too.
+_AREA_MIN_FRACTION = 0.002
+# The most differences listed, the largest first.
+_DIFFERENCES_MAX = 12
 
 # Colors (RGB, 0-1).
 _COLOR_BACKGROUND = (0.13, 0.13, 0.13)
@@ -436,53 +442,152 @@ def _sample_reference(
     return result
 
 
-def _band_fractions(
-        model: _Array,
-        reference: _Array,
-        view: _View,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _window_all(mask: _Array, r: int, outside: bool) -> _Array:
     """
-    Split the extent of both silhouettes in bands along each screen axis, return per band
-    the parts only in the model and only in the reference (fractions of the reference's area),
-    rows from the top down and columns from the left to the right.
-    Each band has its ``range`` along the axis of ``up`` (rows) or ``right`` (columns),
-    in object coordinates.
+    Return where the square of ``2 * r + 1`` pixels around each pixel is all set in *mask*,
+    pixels outside the image counting as *outside*.
     """
     import numpy as np  # pylint: disable=import-error
 
-    extent = _mask_extent(model | reference)
+    size = 2 * r + 1
+    for axis in (0, 1):
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (r, r)
+        padded = np.pad(mask, pad, mode='constant', constant_values=outside).astype(np.int32)
+        sums = np.cumsum(padded, axis=axis)
+        sums = np.concatenate([np.zeros_like(sums.take([0], axis=axis)), sums], axis=axis)
+        count = mask.shape[axis]
+        mask = (sums.take(range(size, size + count), axis=axis) - sums.take(range(count), axis=axis)) == size
+    return mask
+
+
+def _opening(mask: _Array, r: int) -> _Array:
+    """
+    Return *mask* without the parts thinner than ``2 * r + 1`` pixels (a morphological opening).
+    """
+    eroded = _window_all(mask, r, False)
+    return ~_window_all(~eroded, r, True) & mask
+
+
+def _erode_cross(mask: _Array) -> _Array:
+    """
+    Return *mask* eroded by a 3 x 3 cross (the pixel and its 4 neighbors).
+    """
+    import numpy as np  # pylint: disable=import-error
+
+    padded = np.pad(mask, 1, mode='constant', constant_values=False)
+    return mask & padded[:-2, 1:-1] & padded[2:, 1:-1] & padded[1:-1, :-2] & padded[1:-1, 2:]
+
+
+def _depth_map(mask: _Array) -> _Array:
+    """
+    Return per pixel of *mask* how many erosions it survives, as an int32 array:
+    a part ``2 * d + 1`` pixels thick has a depth of about ``d`` in its middle.
+    Erosions alternate a 3 x 3 square and a cross: the distance is close to the euclidean
+    one in any direction (within about 8%), a square alone measures diagonals too short.
+    """
+    import numpy as np  # pylint: disable=import-error
+
+    depth = np.zeros(mask.shape, dtype=np.int32)
+    current = mask
+    step = 0
+    while True:
+        current = _window_all(current, 1, False) if step % 2 == 0 else _erode_cross(current)
+        if not current.any():
+            return depth
+        depth += current
+        step += 1
+
+
+def _label(mask: _Array) -> tuple[_Array, int]:
+    """
+    Return the 8-connected parts of *mask* as an int32 array of labels (0 outside, 1 and up)
+    and their count. Rows are split in runs, runs touching in the row below are joined.
+    """
+    import numpy as np  # pylint: disable=import-error
+
+    parent: list[int] = []
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    runs = []
+    previous: list[tuple[int, int, int]] = []
+    for y in range(mask.shape[0]):
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], mask[y].astype(np.int8), [0]))))
+        current = []
+        for start, end in zip(edges[0::2].tolist(), edges[1::2].tolist()):
+            index = len(parent)
+            parent.append(index)
+            for p_start, p_end, p_index in previous:
+                # Runs touching diagonally are joined too (8-connectivity).
+                if p_start <= end and start <= p_end:
+                    a, b = find(index), find(p_index)
+                    if a != b:
+                        parent[max(a, b)] = min(a, b)
+            current.append((start, end, index))
+            runs.append((y, start, end, index))
+        previous = current
+    labels = np.zeros(mask.shape, dtype=np.int32)
+    roots: dict[int, int] = {}
+    for y, start, end, index in runs:
+        labels[y, start:end] = roots.setdefault(find(index), len(roots) + 1)
+    return labels, len(roots)
+
+
+def _differences(
+        model: _Array,
+        reference: _Array,
+        view: _View,
+        thin_units: float,
+) -> tuple[list[dict[str, Any]], int, dict[str, float]]:
+    """
+    Split the parts only in the model and only in the reference into differences, cut where
+    they narrow below *thin_units* (object units). Return the differences, the largest first
+    (at most ``_DIFFERENCES_MAX``), the count of those left out, and the fractions of the
+    reference's area in minor differences (too thin or too small to list).
+    """
+    import numpy as np  # pylint: disable=import-error
+
     reference_area = float(reference.sum())
-    if extent is None or reference_area == 0.0:
-        return [], []
-    x0, y0, x1, y1 = extent
-    model_only = model & ~reference
-    reference_only = reference & ~model
+    r = max(1, int(thin_units / view.units_per_pixel) // 2)
+    area_min = reference_area * _AREA_MIN_FRACTION
+    axes = (view.right, view.up)
 
     def coordinate(pixel: float, axis: int) -> float:
         """
         Return the object coordinate at *pixel* along the screen *axis* (0: right, 1: up).
         """
         size = view.width if axis == 0 else view.height
-        sign = (view.right, view.up)[axis][1]
-        return (view.center[axis] + (pixel - size / 2.0) * view.units_per_pixel) * sign
+        return (view.center[axis] + (pixel - size / 2.0) * view.units_per_pixel) * axes[axis][1]
 
-    def bands(lo: int, hi: int, axis: int, top_down: bool) -> list[dict[str, Any]]:
-        edges = np.rint(np.linspace(lo, hi, _BANDS + 1)).astype(np.int64).tolist()
-        result = []
-        for i in range(_BANDS):
-            a, b = edges[i], edges[i + 1]
-            if axis == 0:
-                m, r = model_only[:, a:b], reference_only[:, a:b]
-            else:
-                m, r = model_only[a:b], reference_only[a:b]
-            result.append({
-                "range": sorted([round(coordinate(a, axis), 6), round(coordinate(b, axis), 6)]),
-                "model_only": round(float(m.sum()) / reference_area, 4),
-                "reference_only": round(float(r.sum()) / reference_area, 4),
-            })
-        return result[::-1] if top_down else result
-
-    return bands(y0, y1, 1, True), bands(x0, x1, 0, False)
+    found = []
+    minor = {}
+    for kind, mask in (("model_only", model & ~reference), ("reference_only", reference & ~model)):
+        major = np.zeros(mask.shape, dtype=bool)
+        depth = _depth_map(mask)
+        labels, count = _label(_opening(mask, r))
+        for i in range(1, count + 1):
+            part = labels == i
+            area = float(part.sum())
+            if area < area_min:
+                continue
+            major |= part
+            ys, xs = np.nonzero(part)
+            entry: dict[str, Any] = {"kind": kind, "area": round(area / reference_area, 4)}
+            for axis, (lo, hi) in enumerate(((int(xs.min()), int(xs.max()) + 1), (int(ys.min()), int(ys.max()) + 1))):
+                entry["xyz"[axes[axis][0]]] = sorted(
+                    [round(coordinate(lo, axis), 6), round(coordinate(hi, axis), 6)],
+                )
+            entry["thickness"] = round((2 * int(depth[part].max()) + 1) * view.units_per_pixel, 6)
+            found.append(entry)
+        minor[kind] = round(float((mask & ~major).sum()) / reference_area, 4)
+    found.sort(key=lambda entry: -entry["area"])
+    minor["thin_limit"] = round((2 * r + 1) * view.units_per_pixel, 6)
+    return found[:_DIFFERENCES_MAX], max(0, len(found) - _DIFFERENCES_MAX), minor
 
 
 def _title_width(text: str) -> int:
@@ -826,13 +931,15 @@ def main(params: Params) -> Result:
         union = float((model_mask | reference_mask).sum())
         reference_area = float(reference_mask.sum())
         if union > 0.0 and reference_area > 0.0:
-            rows, columns = _band_fractions(model_mask, reference_mask, view)
+            thin_units = _THIN_FRACTION * max(box_size) * units_per_reference_pixel
+            differences, omitted, minor = _differences(model_mask, reference_mask, view, thin_units)
             metrics = {
                 "overlap": round(float((model_mask & reference_mask).sum()) / union, 4),
                 "model_only": round(float((model_mask & ~reference_mask).sum()) / reference_area, 4),
                 "reference_only": round(float((reference_mask & ~model_mask).sum()) / reference_area, 4),
-                "rows": rows,
-                "columns": columns,
+                "differences": differences,
+                "differences_omitted": omitted,
+                "minor_differences": minor,
             }
 
     subject_size = [v * units_per_reference_pixel for v in box_size]

@@ -53,8 +53,8 @@ def register(mcp: MCPServer) -> None:
 
         The image has two panels at the same scale and region: the reference with the model's
         outline (yellow) on it, and the shaded model. Pick the reference taken most straight
-        on from the view's side: references are usually in perspective, so expect small
-        differences, mostly in the parts closest to and furthest from the camera.
+        on from the view's side: references are usually in perspective, which shifts the
+        outline slightly, mostly in the parts closest to and furthest from the camera.
 
         *image_path* is the absolute path of the reference (PNG, JPEG...), read from disk.
         *subject_box* is the subject's box in it, ``[left, top, right, bottom]`` in pixels
@@ -79,9 +79,14 @@ def register(mcp: MCPServer) -> None:
         on the screen axes, in object units) and ``size_ratio`` (model / subject, the
         fitted one is 1). With a transparent background also: ``overlap`` (intersection over
         union), ``model_only`` & ``reference_only`` (fractions of the subject's area), and
-        ``rows`` (top down) & ``columns`` (left to right): both silhouettes split in 10 bands,
-        each with its ``range`` along the ``up`` or ``right`` axis in object coordinates and
-        its ``model_only`` & ``reference_only`` parts.
+        ``differences``: the red and blue areas split into parts where they narrow, the largest
+        first, each with its ``kind`` (``model_only``: the model sticks out there, too wide or
+        too long; ``reference_only``: the model is missing it, too narrow or too short), its
+        ``area`` (fraction of the subject's area), its range on the two screen axes in object
+        coordinates (e.g. ``y`` & ``z``) and its ``thickness`` (object units, across its
+        thickest part). ``differences_omitted`` counts the parts left out of the list, and
+        ``minor_differences`` sums up per kind the parts thinner than its ``thin_limit``
+        (object units) or too small to list, e.g. strips along the outline.
 
         *size_limit_in_bytes* is the target image size in bytes, the image is downscaled to fit
         (an error when it can't). Zero (the default) uses the MCP message size limit.
