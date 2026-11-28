@@ -173,6 +173,18 @@ class _Geometry(NamedTuple):
     objects: list[str]
 
 
+class _Part(NamedTuple):
+    """
+    A difference found by `_differences`, in pixels of the view.
+    """
+
+    area: int
+    # ``(x0, y0, x1, y1)``, end exclusive.
+    box: tuple[int, int, int, int]
+    thickness: float
+    thin: bool
+
+
 class _View(NamedTuple):
     """
     A region of the view drawn into an image of *width* x *height* pixels.
@@ -467,12 +479,18 @@ def _window_all(mask: _Array, r: int, outside: bool) -> _Array:
     return mask
 
 
+def _dilate(mask: _Array, r: int) -> _Array:
+    """
+    Return *mask* grown by a square of ``2 * r + 1`` pixels (a morphological dilation).
+    """
+    return ~_window_all(~mask, r, True)
+
+
 def _opening(mask: _Array, r: int) -> _Array:
     """
     Return *mask* without the parts thinner than ``2 * r + 1`` pixels (a morphological opening).
     """
-    eroded = _window_all(mask, r, False)
-    return ~_window_all(~eroded, r, True) & mask
+    return _dilate(_window_all(mask, r, False), r) & mask
 
 
 def _erode_cross(mask: _Array) -> _Array:
@@ -612,12 +630,11 @@ def _differences(
         size = view.width if axis == 0 else view.height
         return (view.center[axis] + (pixel - size / 2.0) * view.units_per_pixel) * axes[axis][1]
 
-    found = []
+    found: list[tuple[str, _Part]] = []
     minor = {}
     for kind, mask in (("model_only", model & ~reference), ("reference_only", reference & ~model)):
         # Thick parts: what is left after removing the thin strips.
-        # Each one is [area in pixels, box (x0, y0, x1, y1), thickness in pixels, thin].
-        parts: list[list[Any]] = []
+        parts: list[_Part] = []
         owner = np.zeros(mask.shape, dtype=np.int32)
         labels, areas, boxes = _components(_opening(mask, r))
         for i in range(1, len(areas)):
@@ -626,11 +643,11 @@ def _differences(
             x0, y0, x1, y1 = (int(v) for v in boxes[i])
             part = labels[y0:y1, x0:x1] == i
             owner[y0:y1, x0:x1][part] = len(parts) + 1
-            parts.append([int(areas[i]), [x0, y0, x1, y1], _thickness_pixels(part), False])
+            parts.append(_Part(int(areas[i]), (x0, y0, x1, y1), _thickness_pixels(part), False))
         # Thin parts: those touching a thick part and shorter than it are its tapering ends,
         # joined to it; the others are listed when long enough, e.g. a leg, a tail or a strip
         # along the outline.
-        thick_lengths = [max(box[2] - box[0], box[3] - box[1]) for _, box, _, _ in parts]
+        thick_lengths = [max(p.box[2] - p.box[0], p.box[3] - p.box[1]) for p in parts]
         labels, areas, boxes = _components(mask & (owner == 0))
         height, width = mask.shape
         for i in range(1, len(areas)):
@@ -638,36 +655,46 @@ def _differences(
             # The box grown by a pixel, to find the thick part the part touches.
             gx0, gy0, gx1, gy1 = max(0, x0 - 1), max(0, y0 - 1), min(width, x1 + 1), min(height, y1 + 1)
             part = labels[gy0:gy1, gx0:gx1] == i
-            # The part grown by a pixel (a dilation).
-            touching = owner[gy0:gy1, gx0:gx1][~_window_all(~part, 1, True)]
+            touching = owner[gy0:gy1, gx0:gx1][_dilate(part, 1)]
             touching = touching[touching > 0]
             length = max(x1 - x0, y1 - y0)
             if len(touching) and length < thick_lengths[int(touching[0]) - 1]:
-                joined = parts[int(touching[0]) - 1]
-                joined[0] += int(areas[i])
-                box = joined[1]
-                joined[1] = [min(box[0], x0), min(box[1], y0), max(box[2], x1), max(box[3], y1)]
-                owner[gy0:gy1, gx0:gx1][part] = int(touching[0])
+                index = int(touching[0]) - 1
+                joined = parts[index]
+                box = joined.box
+                parts[index] = joined._replace(
+                    area=joined.area + int(areas[i]),
+                    box=(min(box[0], x0), min(box[1], y0), max(box[2], x1), max(box[3], y1)),
+                )
+                owner[gy0:gy1, gx0:gx1][part] = index + 1
             elif length * view.units_per_pixel >= thin_limit * _THIN_LENGTH_FACTOR:
                 owner[gy0:gy1, gx0:gx1][part] = len(parts) + 1
-                parts.append([int(areas[i]), [x0, y0, x1, y1], _thickness_pixels(part), True])
-        for area, (x0, y0, x1, y1), thickness, thin in parts:
-            entry: dict[str, Any] = {"kind": kind, "area": round(area / reference_area, 4)}
-            for axis, (lo, hi) in enumerate(((x0, x1), (y0, y1))):
-                entry["xyz"[axes[axis][0]]] = sorted(
-                    [round(coordinate(lo, axis), 6), round(coordinate(hi, axis), 6)],
-                )
-            entry["thickness"] = round(thickness * view.units_per_pixel, 6)
-            if thin:
-                entry["thin"] = True
-            found.append(entry)
+                parts.append(_Part(int(areas[i]), (x0, y0, x1, y1), _thickness_pixels(part), True))
+        found.extend((kind, p) for p in parts)
         minor[kind] = round(float((mask & (owner == 0)).sum()) / reference_area, 4)
-    found.sort(key=lambda entry: -entry["area"])
+
+    def as_entry(kind: str, part: _Part) -> dict[str, Any]:
+        """
+        Return the difference *part* of *kind* in object units, as listed in the result.
+        """
+        x0, y0, x1, y1 = part.box
+        entry: dict[str, Any] = {"kind": kind, "area": round(part.area / reference_area, 4)}
+        for axis, (lo, hi) in enumerate(((x0, x1), (y0, y1))):
+            entry["xyz"[axes[axis][0]]] = sorted(
+                [round(coordinate(lo, axis), 6), round(coordinate(hi, axis), 6)],
+            )
+        entry["thickness"] = round(part.thickness * view.units_per_pixel, 6)
+        if part.thin:
+            entry["thin"] = True
+        return entry
+
+    found.sort(key=lambda kind_part: -kind_part[1].area)
     omitted: dict[str, Any] = {"count": max(0, len(found) - _DIFFERENCES_MAX)}
     for kind in ("model_only", "reference_only"):
-        omitted[kind] = round(sum(e["area"] for e in found[_DIFFERENCES_MAX:] if e["kind"] == kind), 4)
+        area = sum(p.area for k, p in found[_DIFFERENCES_MAX:] if k == kind)
+        omitted[kind] = round(area / reference_area, 4)
     minor["thin_limit"] = round(thin_limit, 6)
-    return found[:_DIFFERENCES_MAX], omitted, minor
+    return [as_entry(kind, part) for kind, part in found[:_DIFFERENCES_MAX]], omitted, minor
 
 
 def _title_width(text: str) -> int:
