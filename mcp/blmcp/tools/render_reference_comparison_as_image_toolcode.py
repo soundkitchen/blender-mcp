@@ -656,10 +656,11 @@ def _differences(
             gx0, gy0, gx1, gy1 = max(0, x0 - 1), max(0, y0 - 1), min(width, x1 + 1), min(height, y1 + 1)
             part = labels[gy0:gy1, gx0:gx1] == i
             touching = owner[gy0:gy1, gx0:gx1][_dilate(part, 1)]
-            touching = touching[touching > 0]
+            # Of the thick parts it touches, the longest: the end tapers from it.
+            index = max((int(t) - 1 for t in np.unique(touching[touching > 0])),
+                        key=lambda t: thick_lengths[t], default=-1)
             length = max(x1 - x0, y1 - y0)
-            if len(touching) and length < thick_lengths[int(touching[0]) - 1]:
-                index = int(touching[0]) - 1
+            if index >= 0 and length < thick_lengths[index]:
                 joined = parts[index]
                 box = joined.box
                 parts[index] = joined._replace(
