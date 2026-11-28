@@ -155,6 +155,59 @@ class TestRST(unittest.TestCase):
         missing = self._rst_parse_docs.find_definition_in_doctree(doc, "NotDefined")
         self.assertIsNone(missing)
 
+    def test_details_content_is_addressable(self) -> None:
+        """
+        Checks that definitions grouped under ``.. details::`` (as the
+        API docs do for special methods) resolve as members of the
+        enclosing class, and that the group adds no paragraph of its own.
+        """
+        text = textwrap.dedent(
+            """
+            .. class:: Vector
+
+               A vector.
+
+               .. method:: dot(other)
+
+                  Dot product.
+
+               .. details:: Special Methods
+
+                  .. method:: __mul__(other)
+
+                     Multiply.
+
+                  .. method:: __repr__()
+
+                     :rtype: str
+            """,
+        ).strip()
+        # Strict parsing fails on an unregistered directive.
+        doc = self._rst_parse_docs._rst_to_doctree(text, "<test>", strict=True)
+
+        rendered = self._rst_parse_docs.find_definition_in_doctree(doc, "Vector.__mul__")
+        self.assertIsNotNone(rendered)
+        self.assertIn(".. method:: __mul__(other)", rendered)
+        self.assertIn("Multiply.", rendered)
+        self.assertIsNotNone(
+            self._rst_parse_docs.find_definition_in_doctree(doc, "Vector.__repr__"),
+        )
+
+        # The grouped methods stay nested, not listed as top-level.
+        self.assertEqual(
+            self._rst_parse_docs.list_doctree_definitions(doc), ["Vector"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "details.rst")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            paragraphs = self._rst_parse_docs.split_paragraphs_for_path(path)
+        self.assertIn(".. method:: __repr__()\n\n:rtype: str", paragraphs)
+        for para in paragraphs:
+            self.assertNotIn("details", para)
+            self.assertNotIn("Special Methods", para)
+
     def test_iter_doctrees_strict_raises_on_unknown_directive(self) -> None:
         """
         Checks that ``strict=True`` raises on an unregistered directive.

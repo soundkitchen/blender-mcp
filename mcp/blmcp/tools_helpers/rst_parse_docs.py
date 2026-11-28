@@ -168,6 +168,31 @@ class _DirectiveLiteralInclude(_DirectivePreserve):
         return [container]
 
 
+class _DirectiveTransparent(docutils.parsers.rst.Directive):
+    """
+    Drop the directive itself and splice its nested-parsed content into
+    the parent. Used for grouping-only directives such as
+    ``.. details:: Special Methods``: the inner ``.. method::`` blocks
+    become direct children of the enclosing ``.. class::`` container,
+    so ``Class.__repr__`` resolves like any other member. The argument
+    (the group's title) is discarded.
+    """
+    required_arguments = 0
+    optional_arguments = 99
+    final_argument_whitespace = True
+    has_content = True
+    option_spec: ClassVar[dict[str, Callable[[str], Any]] | None] = None
+
+    def run(self):
+        if not self.content:
+            return []
+        # Parse into a temporary node, then hand back its children so no
+        # wrapper is left in the tree.
+        holder = docutils.nodes.Element()
+        self.state.nested_parse(self.content, self.content_offset, holder)
+        return list(holder.children)
+
+
 class _RoleIgnore(docutils.nodes.Inline, docutils.nodes.TextElement):
     pass
 
@@ -212,6 +237,12 @@ def _register_stubs() -> None:
     # Literalinclude uses its own subclass so `:lines:` etc. survive
     # into the rendered signature; see `_DirectiveLiteralInclude`.
     directives.register_directive("literalinclude", _DirectiveLiteralInclude)
+
+    # Grouping-only directives: content spliced into the parent so the
+    # definitions inside stay addressable; see `_DirectiveTransparent`.
+    # `details` (a collapsible block) groups special methods such as
+    # `__repr__` under a class in the API docs.
+    directives.register_directive("details", _DirectiveTransparent)
 
     # Content-bearing rendering directives: body kept, signature line
     # dropped.
