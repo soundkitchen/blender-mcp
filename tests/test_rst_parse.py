@@ -221,6 +221,28 @@ class TestRST(unittest.TestCase):
                     [path], strict=True,
                 ))
 
+    def test_iter_doctrees_strict_raises_in_pool(self) -> None:
+        """
+        Checks that with a process pool, ``strict=True`` raises the
+        parse error itself (naming the file and the directive) rather
+        than ``BrokenProcessPool`` from a failed unpickle.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            good = os.path.join(tmp, "good.rst")
+            bad = os.path.join(tmp, "bad.rst")
+            with open(good, "w", encoding="utf-8") as fh:
+                fh.write("Some prose.\n")
+            with open(bad, "w", encoding="utf-8") as fh:
+                fh.write(".. unknown::\n\n   This is unknown.\n")
+            with self.assertRaises(docutils.utils.SystemMessage) as ctx:
+                list(self._rst_parse_docs.iter_doctrees_for_paths(
+                    [good, bad], jobs=2, strict=True,
+                ))
+        message = str(ctx.exception)
+        self.assertIn(bad, message)
+        self.assertIn('Unknown directive type "unknown"', message)
+        self.assertEqual(ctx.exception.level, 3)
+
     def test_literalinclude_preserves_options(self) -> None:
         """
         ``:lines:`` and siblings on a literalinclude must survive the

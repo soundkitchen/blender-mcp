@@ -38,7 +38,7 @@ from collections.abc import (
     Iterable,
     Iterator,
 )
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 import docutils  # pylint: disable=import-error
 import docutils.parsers.rst  # pylint: disable=import-error
@@ -700,6 +700,38 @@ def _parse_one_for_worker(path: str, strict: bool = False) -> _DocTree:
     return _rst_to_doctree(text, filename=path, strict=strict)
 
 
+class _WorkerSystemMessage(docutils.utils.SystemMessage):
+    """
+    ``SystemMessage`` that survives the pickle round-trip back from a
+    pool worker. The base class takes a ``system_message`` node in its
+    constructor but stores only the text, so unpickling it raises
+    ``TypeError`` and the pool reports ``BrokenProcessPool`` instead of
+    the parse error. This keeps the text (which already names the file
+    and line) and the level, and remains catchable as ``SystemMessage``.
+    """
+
+    # pylint: disable-next=super-init-not-called
+    def __init__(self, message: str, level: Literal[0, 1, 2, 3, 4]) -> None:
+        # The base `__init__` only renders its node to text and passes
+        # it here; do the same with the text we already have.
+        Exception.__init__(self, message)  # pylint: disable=non-parent-init-called
+        self.level = level
+
+    def __reduce__(self):
+        return (type(self), (str(self), self.level))
+
+
+def _parse_one_for_pool(path: str, strict: bool = False) -> _DocTree:
+    """
+    Pool entry point: :func:`_parse_one_for_worker`, re-raising parse
+    errors as :class:`_WorkerSystemMessage` so the parent sees them.
+    """
+    try:
+        return _parse_one_for_worker(path, strict=strict)
+    except docutils.utils.SystemMessage as ex:
+        raise _WorkerSystemMessage(str(ex), ex.level) from None
+
+
 def _iter_parse_doctrees(
         paths_list: list[str],
         jobs: int,
@@ -732,7 +764,7 @@ def _iter_parse_doctrees(
         yield from zip(
             paths_list,
             pool.map(
-                _parse_one_for_worker,
+                _parse_one_for_pool,
                 paths_list,
                 itertools.repeat(strict),
                 chunksize=1,
@@ -762,6 +794,8 @@ def iter_doctrees_for_paths(
     *strict* raises ``docutils.utils.SystemMessage`` on unknown
     directives, unknown roles, and other ERROR-level parse problems
     instead of tolerating them as ``system_message`` nodes in the tree.
+    With a process pool the error is raised in the caller as well, its
+    message naming the file and line.
     Intended for validation / tests; production callers should leave
     it ``False``.
     """
