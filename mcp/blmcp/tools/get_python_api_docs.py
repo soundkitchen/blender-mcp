@@ -19,6 +19,7 @@ from blmcp.tools_helpers.rst_parse_docs import (
     doctree_for_path,
     find_definition_in_doctree,
     list_doctree_definitions,
+    list_doctree_members,
 )
 
 _DOC_EXT = ".rst"
@@ -405,7 +406,8 @@ def register(mcp: MCPServer) -> None:
           the parent RST was located but the trailing component isn't defined in it.
           Extra keys:
           - ``parent`` the identifier whose RST was loaded.
-          - ``available`` top-level definitions in that RST.
+          - ``available`` top-level definitions in that RST, or for a per-class RST
+            like ``bpy.types.Scene`` the members of that class.
           - ``submodules`` sibling identifiers ``<parent>.<child>`` with their own RSTs,
             filtered to those whose last component contains every character of the missing tail.
 
@@ -481,13 +483,14 @@ def register(mcp: MCPServer) -> None:
             if prefix_path is None:
                 continue
             doctree = doctree_for_path(prefix_path)
+            # A per-class file such as `bpy.types.Scene.rst` wraps its
+            # members in `.. class:: Scene`, so `frame_current` is
+            # defined there as `Scene.frame_current`.
+            prefix_last = parts[-strip_count - 1]
             rendered = find_definition_in_doctree(doctree, tail)
             if not rendered:
-                # A per-class file such as `bpy.types.Scene.rst` wraps its
-                # members in `.. class:: Scene`, so `frame_current` is
-                # defined there as `Scene.frame_current`.
                 rendered = find_definition_in_doctree(
-                    doctree, "{:s}.{:s}".format(parts[-strip_count - 1], tail),
+                    doctree, "{:s}.{:s}".format(prefix_last, tail),
                 )
             if rendered:
                 return {
@@ -505,7 +508,13 @@ def register(mcp: MCPServer) -> None:
                 "found": False,
                 "identifier": identifier,
                 "parent": prefix,
-                "available": list_doctree_definitions(doctree),
+                # For a per-class file, list the class's members rather
+                # than the class itself, so a mistyped member has
+                # something to retry with.
+                "available": (
+                    list_doctree_members(doctree, prefix_last) or
+                    list_doctree_definitions(doctree)
+                ),
                 "submodules": _filter_submodules_by_tail(
                     _list_direct_child_identifiers(api_path, prefix), tail,
                 ),

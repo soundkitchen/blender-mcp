@@ -24,6 +24,7 @@ __all__ = (
     "find_definition_in_doctree",
     "iter_doctrees_for_paths",
     "list_doctree_definitions",
+    "list_doctree_members",
     "split_paragraphs_for_path",
     "split_paragraphs_from_text",
     "split_paragraphs_with_sections_for_path",
@@ -911,7 +912,32 @@ def list_doctree_definitions(doctree) -> list[str]:
     return sorted(names)
 
 
+def list_doctree_members(doctree, name: str) -> list[str] | None:
+    """
+    Return the sorted, deduplicated definitions directly inside the
+    definition *name* in *doctree* (e.g. the attributes and methods of
+    ``.. class:: Scene`` for ``Scene``), or ``None`` if *name* is not
+    defined there. *name* may be dotted as for
+    :func:`find_definition_in_doctree`.
+    """
+    container = _find_definition_node(doctree, name.split("."))
+    if container is None:
+        return None
+    return list_doctree_definitions(container)
+
+
 def _find_definition(node, parts: list[str]) -> str | None:
+    container = _find_definition_node(node, parts)
+    if container is None:
+        return None
+    return "\n\n".join(_walk_paragraphs(container))
+
+
+def _find_definition_node(node, parts: list[str]):
+    """
+    Return the directive container defining the dotted *parts* beneath
+    *node*, or ``None``. See :func:`find_definition_in_doctree`.
+    """
     if not parts:
         return None
     head = parts[0]
@@ -921,8 +947,8 @@ def _find_definition(node, parts: list[str]) -> str | None:
             if _container_signature_name(child) != head:
                 continue
             if not rest:
-                return "\n\n".join(_walk_paragraphs(child))
-            nested = _find_definition(child, rest)
+                return child
+            nested = _find_definition_node(child, rest)
             if nested is not None:
                 return nested
             continue
@@ -930,7 +956,7 @@ def _find_definition(node, parts: list[str]) -> str | None:
         # the full path so a definition sitting inside a section is
         # still reachable.
         if hasattr(child, "children"):
-            found = _find_definition(child, parts)
+            found = _find_definition_node(child, parts)
             if found is not None:
                 return found
     return None

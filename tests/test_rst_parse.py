@@ -193,9 +193,17 @@ class TestRST(unittest.TestCase):
             self._rst_parse_docs.find_definition_in_doctree(doc, "Vector.__repr__"),
         )
 
-        # The grouped methods stay nested, not listed as top-level.
+        # The grouped methods stay nested, not listed as top-level, but
+        # are listed as members of the class.
         self.assertEqual(
             self._rst_parse_docs.list_doctree_definitions(doc), ["Vector"],
+        )
+        self.assertEqual(
+            self._rst_parse_docs.list_doctree_members(doc, "Vector"),
+            ["__mul__", "__repr__", "dot"],
+        )
+        self.assertIsNone(
+            self._rst_parse_docs.list_doctree_members(doc, "NotDefined"),
         )
 
         with tempfile.TemporaryDirectory() as tmp:
