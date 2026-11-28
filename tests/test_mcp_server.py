@@ -948,6 +948,45 @@ class TestGetPythonAPIDocs(unittest.TestCase):
         # Rendered block includes the RST signature line.
         self.assertIn(".. function:: IntProperty(", content)
 
+    def test_resolves_member_of_per_class_rst(self) -> None:
+        """
+        ``bpy.types.Scene.rst`` wraps its members in ``.. class:: Scene``,
+        so ``bpy.types.Scene.frame_current`` must be looked up there as
+        ``Scene.frame_current``. Special methods grouped under
+        ``.. details::`` resolve the same way.
+        """
+        for identifier, signature in (
+                ("bpy.types.Scene.frame_current", ".. attribute:: frame_current"),
+                ("bpy.types.bpy_struct.as_pointer", ".. method:: as_pointer("),
+                ("bpy.types.bpy_struct.__repr__", ".. method:: __repr__("),
+                ("mathutils.Vector.__mul__", ".. method:: __mul__("),
+        ):
+            with self.subTest(identifier=identifier):
+                payload = _call_server_tool(
+                    "get_python_api_docs", {"identifier": identifier},
+                )
+                self.assertEqual(payload["kind"], "definition")
+                self.assertTrue(payload["found"])
+                self.assertIn(signature, payload["content"])
+
+    def test_partial_lists_class_members_for_per_class_rst(self) -> None:
+        """
+        A mistyped member of a class with its own RST
+        (``bpy.types.Scene.frame_curent``) should list the members of
+        that class in ``available``, not just the class itself.
+        """
+        payload = _call_server_tool(
+            "get_python_api_docs", {"identifier": "bpy.types.Scene.frame_curent"},
+        )
+        self.assertEqual(payload["kind"], "partial")
+        self.assertFalse(payload["found"])
+        self.assertEqual(payload["parent"], "bpy.types.Scene")
+        available = payload["available"]
+        self.assertIn("frame_current", available)
+        self.assertIn("frame_start", available)
+        self.assertNotIn("Scene", available)
+        self.assertEqual(available, sorted(set(available)))
+
     def test_returns_not_found_for_missing_identifier(self) -> None:
         """
         Checks that an unknown identifier yields ``kind: missing`` with

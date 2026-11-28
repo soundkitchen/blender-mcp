@@ -24,6 +24,7 @@ __all__ = (
     "find_definition_in_doctree",
     "iter_doctrees_for_paths",
     "list_doctree_definitions",
+    "list_doctree_members",
     "split_paragraphs_for_path",
     "split_paragraphs_from_text",
     "split_paragraphs_with_sections_for_path",
@@ -38,7 +39,7 @@ from collections.abc import (
     Iterable,
     Iterator,
 )
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 import docutils  # pylint: disable=import-error
 import docutils.parsers.rst  # pylint: disable=import-error
@@ -168,6 +169,31 @@ class _DirectiveLiteralInclude(_DirectivePreserve):
         return [container]
 
 
+class _DirectiveTransparent(docutils.parsers.rst.Directive):
+    """
+    Drop the directive itself and splice its nested-parsed content into
+    the parent. Used for grouping-only directives such as
+    ``.. details:: Special Methods``: the inner ``.. method::`` blocks
+    become direct children of the enclosing ``.. class::`` container,
+    so ``Class.__repr__`` resolves like any other member. The argument
+    (the group's title) is discarded.
+    """
+    required_arguments = 0
+    optional_arguments = 99
+    final_argument_whitespace = True
+    has_content = True
+    option_spec: ClassVar[dict[str, Callable[[str], Any]] | None] = None
+
+    def run(self):
+        if not self.content:
+            return []
+        # Parse into a temporary node, then hand back its children so no
+        # wrapper is left in the tree.
+        holder = docutils.nodes.Element()
+        self.state.nested_parse(self.content, self.content_offset, holder)
+        return list(holder.children)
+
+
 class _RoleIgnore(docutils.nodes.Inline, docutils.nodes.TextElement):
     pass
 
@@ -212,6 +238,12 @@ def _register_stubs() -> None:
     # Literalinclude uses its own subclass so `:lines:` etc. survive
     # into the rendered signature; see `_DirectiveLiteralInclude`.
     directives.register_directive("literalinclude", _DirectiveLiteralInclude)
+
+    # Grouping-only directives: content spliced into the parent so the
+    # definitions inside stay addressable; see `_DirectiveTransparent`.
+    # `details` (a collapsible block) groups special methods such as
+    # `__repr__` under a class in the API docs.
+    directives.register_directive("details", _DirectiveTransparent)
 
     # Content-bearing rendering directives: body kept, signature line
     # dropped.
@@ -669,6 +701,38 @@ def _parse_one_for_worker(path: str, strict: bool = False) -> _DocTree:
     return _rst_to_doctree(text, filename=path, strict=strict)
 
 
+class _WorkerSystemMessage(docutils.utils.SystemMessage):
+    """
+    ``SystemMessage`` that survives the pickle round-trip back from a
+    pool worker. The base class takes a ``system_message`` node in its
+    constructor but stores only the text, so unpickling it raises
+    ``TypeError`` and the pool reports ``BrokenProcessPool`` instead of
+    the parse error. This keeps the text (which already names the file
+    and line) and the level, and remains catchable as ``SystemMessage``.
+    """
+
+    # pylint: disable-next=super-init-not-called
+    def __init__(self, message: str, level: Literal[0, 1, 2, 3, 4]) -> None:
+        # The base `__init__` only renders its node to text and passes
+        # it here; do the same with the text we already have.
+        Exception.__init__(self, message)  # pylint: disable=non-parent-init-called
+        self.level = level
+
+    def __reduce__(self):
+        return (type(self), (str(self), self.level))
+
+
+def _parse_one_for_pool(path: str, strict: bool = False) -> _DocTree:
+    """
+    Pool entry point: :func:`_parse_one_for_worker`, re-raising parse
+    errors as :class:`_WorkerSystemMessage` so the parent sees them.
+    """
+    try:
+        return _parse_one_for_worker(path, strict=strict)
+    except docutils.utils.SystemMessage as ex:
+        raise _WorkerSystemMessage(str(ex), ex.level) from None
+
+
 def _iter_parse_doctrees(
         paths_list: list[str],
         jobs: int,
@@ -701,7 +765,7 @@ def _iter_parse_doctrees(
         yield from zip(
             paths_list,
             pool.map(
-                _parse_one_for_worker,
+                _parse_one_for_pool,
                 paths_list,
                 itertools.repeat(strict),
                 chunksize=1,
@@ -731,6 +795,8 @@ def iter_doctrees_for_paths(
     *strict* raises ``docutils.utils.SystemMessage`` on unknown
     directives, unknown roles, and other ERROR-level parse problems
     instead of tolerating them as ``system_message`` nodes in the tree.
+    With a process pool the error is raised in the caller as well, its
+    message naming the file and line.
     Intended for validation / tests; production callers should leave
     it ``False``.
     """
@@ -846,7 +912,32 @@ def list_doctree_definitions(doctree) -> list[str]:
     return sorted(names)
 
 
+def list_doctree_members(doctree, name: str) -> list[str] | None:
+    """
+    Return the sorted, deduplicated definitions directly inside the
+    definition *name* in *doctree* (e.g. the attributes and methods of
+    ``.. class:: Scene`` for ``Scene``), or ``None`` if *name* is not
+    defined there. *name* may be dotted as for
+    :func:`find_definition_in_doctree`.
+    """
+    container = _find_definition_node(doctree, name.split("."))
+    if container is None:
+        return None
+    return list_doctree_definitions(container)
+
+
 def _find_definition(node, parts: list[str]) -> str | None:
+    container = _find_definition_node(node, parts)
+    if container is None:
+        return None
+    return "\n\n".join(_walk_paragraphs(container))
+
+
+def _find_definition_node(node, parts: list[str]):
+    """
+    Return the directive container defining the dotted *parts* beneath
+    *node*, or ``None``. See :func:`find_definition_in_doctree`.
+    """
     if not parts:
         return None
     head = parts[0]
@@ -856,8 +947,8 @@ def _find_definition(node, parts: list[str]) -> str | None:
             if _container_signature_name(child) != head:
                 continue
             if not rest:
-                return "\n\n".join(_walk_paragraphs(child))
-            nested = _find_definition(child, rest)
+                return child
+            nested = _find_definition_node(child, rest)
             if nested is not None:
                 return nested
             continue
@@ -865,7 +956,7 @@ def _find_definition(node, parts: list[str]) -> str | None:
         # the full path so a definition sitting inside a section is
         # still reachable.
         if hasattr(child, "children"):
-            found = _find_definition(child, parts)
+            found = _find_definition_node(child, parts)
             if found is not None:
                 return found
     return None

@@ -155,6 +155,67 @@ class TestRST(unittest.TestCase):
         missing = self._rst_parse_docs.find_definition_in_doctree(doc, "NotDefined")
         self.assertIsNone(missing)
 
+    def test_details_content_is_addressable(self) -> None:
+        """
+        Checks that definitions grouped under ``.. details::`` (as the
+        API docs do for special methods) resolve as members of the
+        enclosing class, and that the group adds no paragraph of its own.
+        """
+        text = textwrap.dedent(
+            """
+            .. class:: Vector
+
+               A vector.
+
+               .. method:: dot(other)
+
+                  Dot product.
+
+               .. details:: Special Methods
+
+                  .. method:: __mul__(other)
+
+                     Multiply.
+
+                  .. method:: __repr__()
+
+                     :rtype: str
+            """,
+        ).strip()
+        # Strict parsing fails on an unregistered directive.
+        doc = self._rst_parse_docs._rst_to_doctree(text, "<test>", strict=True)
+
+        rendered = self._rst_parse_docs.find_definition_in_doctree(doc, "Vector.__mul__")
+        self.assertIsNotNone(rendered)
+        self.assertIn(".. method:: __mul__(other)", rendered)
+        self.assertIn("Multiply.", rendered)
+        self.assertIsNotNone(
+            self._rst_parse_docs.find_definition_in_doctree(doc, "Vector.__repr__"),
+        )
+
+        # The grouped methods stay nested, not listed as top-level, but
+        # are listed as members of the class.
+        self.assertEqual(
+            self._rst_parse_docs.list_doctree_definitions(doc), ["Vector"],
+        )
+        self.assertEqual(
+            self._rst_parse_docs.list_doctree_members(doc, "Vector"),
+            ["__mul__", "__repr__", "dot"],
+        )
+        self.assertIsNone(
+            self._rst_parse_docs.list_doctree_members(doc, "NotDefined"),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "details.rst")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            paragraphs = self._rst_parse_docs.split_paragraphs_for_path(path)
+        self.assertIn(".. method:: __repr__()\n\n:rtype: str", paragraphs)
+        for para in paragraphs:
+            self.assertNotIn("details", para)
+            self.assertNotIn("Special Methods", para)
+
     def test_iter_doctrees_strict_raises_on_unknown_directive(self) -> None:
         """
         Checks that ``strict=True`` raises on an unregistered directive.
@@ -167,6 +228,28 @@ class TestRST(unittest.TestCase):
                 list(self._rst_parse_docs.iter_doctrees_for_paths(
                     [path], strict=True,
                 ))
+
+    def test_iter_doctrees_strict_raises_in_pool(self) -> None:
+        """
+        Checks that with a process pool, ``strict=True`` raises the
+        parse error itself (naming the file and the directive) rather
+        than ``BrokenProcessPool`` from a failed unpickle.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            good = os.path.join(tmp, "good.rst")
+            bad = os.path.join(tmp, "bad.rst")
+            with open(good, "w", encoding="utf-8") as fh:
+                fh.write("Some prose.\n")
+            with open(bad, "w", encoding="utf-8") as fh:
+                fh.write(".. unknown::\n\n   This is unknown.\n")
+            with self.assertRaises(docutils.utils.SystemMessage) as ctx:
+                list(self._rst_parse_docs.iter_doctrees_for_paths(
+                    [good, bad], jobs=2, strict=True,
+                ))
+        message = str(ctx.exception)
+        self.assertIn(bad, message)
+        self.assertIn('Unknown directive type "unknown"', message)
+        self.assertEqual(ctx.exception.level, 3)
 
     def test_literalinclude_preserves_options(self) -> None:
         """
