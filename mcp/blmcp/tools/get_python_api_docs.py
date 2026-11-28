@@ -481,7 +481,15 @@ def register(mcp: MCPServer) -> None:
             if prefix_path is None:
                 continue
             doctree = doctree_for_path(prefix_path)
-            if (rendered := find_definition_in_doctree(doctree, tail)):
+            rendered = find_definition_in_doctree(doctree, tail)
+            if not rendered:
+                # A per-class file such as `bpy.types.Scene.rst` wraps its
+                # members in `.. class:: Scene`, so `frame_current` is
+                # defined there as `Scene.frame_current`.
+                rendered = find_definition_in_doctree(
+                    doctree, "{:s}.{:s}".format(parts[-strip_count - 1], tail),
+                )
+            if rendered:
                 return {
                     "kind": "definition",
                     "found": True,

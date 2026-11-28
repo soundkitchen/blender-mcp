@@ -948,6 +948,27 @@ class TestGetPythonAPIDocs(unittest.TestCase):
         # Rendered block includes the RST signature line.
         self.assertIn(".. function:: IntProperty(", content)
 
+    def test_resolves_member_of_per_class_rst(self) -> None:
+        """
+        ``bpy.types.Scene.rst`` wraps its members in ``.. class:: Scene``,
+        so ``bpy.types.Scene.frame_current`` must be looked up there as
+        ``Scene.frame_current``. Special methods grouped under
+        ``.. details::`` resolve the same way.
+        """
+        for identifier, signature in (
+                ("bpy.types.Scene.frame_current", ".. attribute:: frame_current"),
+                ("bpy.types.bpy_struct.as_pointer", ".. method:: as_pointer("),
+                ("bpy.types.bpy_struct.__repr__", ".. method:: __repr__("),
+                ("mathutils.Vector.__mul__", ".. method:: __mul__("),
+        ):
+            with self.subTest(identifier=identifier):
+                payload = _call_server_tool(
+                    "get_python_api_docs", {"identifier": identifier},
+                )
+                self.assertEqual(payload["kind"], "definition")
+                self.assertTrue(payload["found"])
+                self.assertIn(signature, payload["content"])
+
     def test_returns_not_found_for_missing_identifier(self) -> None:
         """
         Checks that an unknown identifier yields ``kind: missing`` with
