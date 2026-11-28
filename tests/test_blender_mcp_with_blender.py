@@ -95,10 +95,12 @@ def _write_png_with_rect(
         rect: tuple[int, int, int, int],
         has_alpha: bool,
         ellipse: bool = False,
+        extra_rects: tuple[tuple[int, int, int, int], ...] = (),
 ) -> None:
     """
     Write a PNG of *size* with an opaque orange *rect* (left, top, right, bottom from the top left),
-    or the *ellipse* inside it, on a transparent background (*has_alpha*) or a white one.
+    or the *ellipse* inside it, and the *extra_rects*, on a transparent background (*has_alpha*)
+    or a white one.
     """
     width, height = size
     left, top, right, bottom = rect
@@ -107,6 +109,8 @@ def _write_png_with_rect(
     subject = bytes((200, 120, 60, 255)[:channels])
 
     def inside(x: int, y: int) -> bool:
+        if any(r[0] <= x < r[2] and r[1] <= y < r[3] for r in extra_rects):
+            return True
         if not (left <= x < right and top <= y < bottom):
             return False
         if not ellipse:
@@ -1811,13 +1815,19 @@ class _TestServerMixin:
         return info
 
     def _reference_path(
-            self, name: str, rect: tuple[int, int, int, int], has_alpha: bool, ellipse: bool = False,
+            self,
+            name: str,
+            rect: tuple[int, int, int, int],
+            has_alpha: bool,
+            ellipse: bool = False,
+            extra_rects: tuple[tuple[int, int, int, int], ...] = (),
     ) -> str:
         """
-        Write a 200 x 100 reference image with an opaque *rect* (or the *ellipse* in it), return its path.
+        Write a 200 x 100 reference image with an opaque *rect* (or the *ellipse* in it)
+        and the *extra_rects*, return its path.
         """
         filepath = os.path.join(self._tmpdir.name, name)
-        _write_png_with_rect(filepath, (200, 100), rect, has_alpha, ellipse=ellipse)
+        _write_png_with_rect(filepath, (200, 100), rect, has_alpha, ellipse=ellipse, extra_rects=extra_rects)
         return filepath
 
     def _add_sphere(self) -> None:
@@ -1859,7 +1869,7 @@ class _TestServerMixin:
         self.assertLess(info["reference_only"], 0.04)
         # The same shapes: no difference to list, only thin strips along the outline.
         self.assertEqual(info["differences"], [])
-        self.assertEqual(info["differences_omitted"], 0)
+        self.assertEqual(info["differences_omitted"], {"count": 0, "model_only": 0, "reference_only": 0})
         minor = info["minor_differences"]
         self.assertLess(minor["model_only"], 0.04)
         self.assertLess(minor["reference_only"], 0.04)
@@ -1885,7 +1895,26 @@ class _TestServerMixin:
             self.assertLessEqual(x[1] - x[0], 1.05)
             corners.add((x[0] + x[1] > 0.0, z[0] + z[1] > 0.0))
             self.assertGreater(difference["thickness"], 0.1)
+            self.assertNotIn("thin", difference)
         self.assertEqual(len(corners), 4)
+
+    def test_render_reference_comparison_as_image_thin(self) -> None:
+        # A disk with a thin bar on each side, 2 pixels thick (0.05 units), against the sphere:
+        # the bars are thinner than the thin limit, but long, so they are listed as thin.
+        self._add_sphere()
+        image_path = self._reference_path(
+            "bars.png", (60, 10, 140, 90), has_alpha=True, ellipse=True,
+            extra_rects=((24, 49, 60, 51), (140, 49, 176, 51)),
+        )
+        info = self._call_tool_reference_comparison({"name": "Sphere", "image_path": image_path, "view": "FRONT"})
+        self.assertAlmostEqual(info["size_ratio"][1], 1.0, delta=0.01)
+        differences = info["differences"]
+        self.assertEqual([(d["kind"], d.get("thin")) for d in differences], [("reference_only", True)] * 2)
+        self.assertEqual(sorted(round(max(d["x"], key=abs), 1) for d in differences), [-1.9, 1.9])
+        for difference in differences:
+            self.assertAlmostEqual(difference["z"][0], -0.025, delta=0.03)
+            self.assertAlmostEqual(difference["z"][1], 0.025, delta=0.03)
+            self.assertLess(difference["thickness"], info["minor_differences"]["thin_limit"])
 
     def test_render_reference_comparison_as_image_fit(self) -> None:
         # A reference twice as wide as the sphere.
@@ -1908,7 +1937,9 @@ class _TestServerMixin:
             self.assertAlmostEqual(difference["z"][0], -0.9, delta=0.15)
             self.assertAlmostEqual(difference["z"][1], 0.9, delta=0.15)
         self.assertAlmostEqual(
-            sum(d["area"] for d in differences) + info["minor_differences"]["reference_only"],
+            sum(d["area"] for d in differences)
+            + info["minor_differences"]["reference_only"]
+            + info["differences_omitted"]["reference_only"],
             info["reference_only"],
             delta=0.002,
         )
@@ -1930,7 +1961,10 @@ class _TestServerMixin:
         self.assertFalse(info["reference_has_alpha"])
         self.assertFalse(info["subject_box_from_alpha"])
         self.assertEqual(info["size_ratio"], [1.0, 1.0])
-        for key in ("overlap", "model_only", "reference_only", "differences", "minor_differences"):
+        for key in (
+                "overlap", "model_only", "reference_only",
+                "differences", "differences_omitted", "minor_differences",
+        ):
             self.assertNotIn(key, info)
 
         content = self._call_tool_expect_error("render_reference_comparison_as_image", {

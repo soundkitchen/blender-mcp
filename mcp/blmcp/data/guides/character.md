@@ -111,10 +111,13 @@ or foot has and where they point, how wide a part is at its base).
      is where the model sticks out (too wide or too long), a `reference_only` part where it
      falls short; each has its range in object coordinates and its `thickness`. Make each
      one a row, named by the part of the body at that range, e.g. "`model_only`, y 0.08 to
-     0.17, z 0 to 0.20, 5 cm thick: the back of the thigh is too thick". The thin strips
-     along the outline that perspective causes are summed up apart, in
-     `minor_differences`. Don't install software to remove the background: without it,
-     write a row for each difference the image shows.
+     0.17, z 0 to 0.20, 5 cm thick: the back of the thigh is too thick". A part marked
+     `thin` is either a thin part of the subject (a leg, a tail, an ear's tip) missing or
+     moved, or a strip along the outline: look at the image to tell which, and make a row
+     for the first. Parts too short or too small to list are summed up in
+     `minor_differences`. For thin parts, compare them on their own (see below): the
+     thin limit then follows the part's size. Don't install software to remove the
+     background: without it, write a row for each difference the image shows.
    * Then compare part by part, the parts that matter first (head, where limbs join the
      body, hands or feet): a `subject_box` around the part in the photo with
      `bounds_min`/`bounds_max` around the same part of the model, and rows for what it

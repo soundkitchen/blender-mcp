@@ -84,9 +84,12 @@ def register(mcp: MCPServer) -> None:
         too long; ``reference_only``: the model is missing it, too narrow or too short), its
         ``area`` (fraction of the subject's area), its range on the two screen axes in object
         coordinates (e.g. ``y`` & ``z``) and its ``thickness`` (object units, across its
-        thickest part). ``differences_omitted`` counts the parts left out of the list, and
-        ``minor_differences`` sums up per kind the parts thinner than its ``thin_limit``
-        (object units) or too small to list, e.g. strips along the outline.
+        thickest part). A part thinner than ``thin_limit`` but long is marked ``thin``: a thin
+        part of the subject (a leg, a tail, an ear's tip) missing or moved, or a strip along
+        the outline (e.g. from perspective). ``differences_omitted`` gives the ``count`` of the
+        parts left out of the list and their area per kind, and ``minor_differences`` sums up
+        per kind the parts too short or too small to list, with the ``thin_limit`` (object
+        units).
 
         *size_limit_in_bytes* is the target image size in bytes, the image is downscaled to fit
         (an error when it can't). Zero (the default) uses the MCP message size limit.
