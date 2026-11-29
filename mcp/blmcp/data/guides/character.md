@@ -134,9 +134,12 @@ or foot has and where they point, how wide a part is at its base).
    * A feature shaped in the surface (a bump, a socket) faces where the surface does: move
      it along the surface rather than rotating it. A separate object on it (e.g. an eye)
      is placed on the surface the same way, and turned only if its own shape has a front.
-   * For a photo at another angle, or to check colors, turn the 3D view to about the same
-     angle and take `get_screenshot_of_area_as_image`. Check colors in a view that shows
-     them (Material Preview, or Solid with the color attribute), not only in gray.
+   * For a photo at another angle, or to check colors, take `render_object_views_as_image`
+     from about the same angle (`THREE_QUARTER` or a direction such as `[1, -1, 0.3]`): it
+     draws only the model and leaves the 3D view as it is. Check colors in color, not only
+     in gray: by material (the default `color_type`) or by color attribute (`ATTRIBUTE`).
+     A color made with textures or shader nodes isn't drawn (its `source` in `materials`
+     is `VIEWPORT`): check it in a render or a screenshot.
 
 **Image budget.** A conversation can hold only so many images: past a limit on their number
 or total size, the client may drop the oldest ones from what you see, e.g. replacing them
@@ -145,7 +148,8 @@ first to go, while every check image adds up (at the default size, a few hundred
 up to about 1 MB).
 
 * Pass `size_limit_in_bytes` (e.g. `200000`) to the image tools for checks, and take only
-  the views you need: `render_reference_comparison_as_image` stays readable at that size.
+  the views you need: `render_reference_comparison_as_image` and
+  `render_object_views_as_image` stay readable at that size.
   Keep the default for `render_mesh_wireframe_as_image` when you read its vertex labels: a
   smaller image makes them unreadable.
 * An image replaced this way was seen and later dropped, not unreadable: open the file
@@ -259,7 +263,8 @@ if tried.users == 0:
 7. **Shape.** Move vertices by index with `render_mesh_wireframe_as_image` (zoom in with
    `bounds_min`/`bounds_max`), add edge loops where a shape needs more detail
    (`subd.insert_loop`, then `subd.scale_loop`), move broad areas with `subd.move_smooth`
-   and sharpen edges with `subd.set_crease` (see *Helpers*).
+   and sharpen edges with `subd.set_crease` (see *Helpers*). Look at the result from an
+   angle after each change (see *Checking*).
 8. **Compare with the references**, in a table with a row per listed item and per
    difference found (see *References*), fix what differs and compare again, until the rows
    are done or stop improving.
@@ -319,6 +324,13 @@ if tried.users == 0:
   `FRONT` and `RIGHT` for the whole body, `TOP` for the arms (seen from the side they
   overlap the torso), then zoom in on details. Twisted rings and crossing edges show up
   here, not in the topology summary.
+* `render_object_views_as_image` for how the result looks, after each change of shape: the
+  default views add `THREE_QUARTER` to the front and the side, where dents, lumps, twists
+  and parts too flat show up that the straight views hide. Look from below or behind too
+  (a direction such as `[0, 1, -0.5]`) where parts join there, e.g. the legs, and zoom in
+  with `bounds_min`/`bounds_max`. It draws only the model and changes nothing in the 3D
+  view, so there is no need to turn the view or hide other objects. With an armature or
+  shape keys, `frames` shows several frames side by side.
 * `render_reference_comparison_as_image` for the shape against the references, a
   screenshot or render for the final look (see *References*).
 
