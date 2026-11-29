@@ -617,6 +617,49 @@ class _TestServerMixin:
         return content
 
     @staticmethod
+    def _png_pixel(image_base64: str, x: int, y: int) -> tuple[int, ...]:
+        """
+        Return the color (RGB or RGBA, 0-255) of the pixel at *x*, *y* (from the bottom left)
+        of a base64-encoded 8-bit RGB or RGBA PNG.
+        """
+        data = base64.b64decode(image_base64)
+        width, height, bit_depth, color_type = struct.unpack(">IIBB", data[16:26])
+        assert bit_depth == 8 and color_type in (2, 6), (bit_depth, color_type)
+        channels = 4 if color_type == 6 else 3
+        idat = b""
+        i = 8
+        while i < len(data):
+            length = struct.unpack(">I", data[i:i + 4])[0]
+            if data[i + 4:i + 8] == b"IDAT":
+                idat += data[i + 8:i + 8 + length]
+            i += 12 + length
+        raw = zlib.decompress(idat)
+        stride = width * channels
+        row_index = height - 1 - y
+        previous = bytearray(stride)
+        # Undo the per-row filters up to the requested row.
+        for row in range(row_index + 1):
+            start = row * (stride + 1)
+            kind = raw[start]
+            line = bytearray(raw[start + 1:start + 1 + stride])
+            for j in range(stride):
+                left = line[j - channels] if j >= channels else 0
+                up = previous[j]
+                up_left = previous[j - channels] if j >= channels else 0
+                if kind == 1:
+                    line[j] = (line[j] + left) & 0xFF
+                elif kind == 2:
+                    line[j] = (line[j] + up) & 0xFF
+                elif kind == 3:
+                    line[j] = (line[j] + (left + up) // 2) & 0xFF
+                elif kind == 4:
+                    pa, pb, pc = abs(up - up_left), abs(left - up_left), abs(left + up - 2 * up_left)
+                    predictor = left if pa <= pb and pa <= pc else (up if pb <= pc else up_left)
+                    line[j] = (line[j] + predictor) & 0xFF
+            previous = line
+        return tuple(previous[x * channels:(x + 1) * channels])
+
+    @staticmethod
     def _image_size(image_base64: str) -> tuple[int, int]:
         """
         Return (width, height) of a base64-encoded PNG (from the IHDR chunk)
@@ -2100,6 +2143,213 @@ class _TestServerMixin:
             content = self._call_tool_expect_error("render_reference_comparison_as_image", {
                 "name": "Cube", "image_path": image_path, "view": "FRONT", **arguments,
             })
+            self.assertIn(message, str(content[0].get("text", "")))
+
+    def _call_tool_object_views(self, arguments: dict[str, object]) -> tuple[str, dict[str, object]]:
+        """
+        Call ``render_object_views_as_image``, check the image and return it with the info.
+        """
+        content = self._call_tool("render_object_views_as_image", arguments)
+        self.assertEqual(len(content), 2)
+        self.assertEqual(content[0].get("type"), "image")
+        self.assertEqual(content[1].get("type"), "text")
+        image = str(content[0]["data"])
+        info = json.loads(str(content[1]["text"]))
+        self.assertEqual(self._image_size(image), (info["image_width"], info["image_height"]))
+        return image, info
+
+    def _panel_center_pixel(self, image: str, view: dict[str, object]) -> tuple[int, ...]:
+        x, y, width, height = view["rect"]
+        return self._png_pixel(image, x + width // 2, y + height // 2)
+
+    def test_render_object_views_as_image(self) -> None:
+        image, info = self._call_tool_object_views({"name": "Cube"})
+        self.assertEqual([v["view"] for v in info["views"]], ["FRONT", "RIGHT", "THREE_QUARTER"])
+        front, right, three_quarter = info["views"]
+        self.assertEqual((front["direction"], front["right"], front["up"]), ("-Y", "+X", "+Z"))
+        self.assertEqual((right["direction"], right["right"], right["up"]), ("+X", "+Y", "+Z"))
+        # In front, to the right and a little above, the up axis is as close to +Z as possible.
+        direction = three_quarter["direction"]
+        self.assertGreater(direction[0], 0.0)
+        self.assertLess(direction[1], 0.0)
+        self.assertGreater(direction[2], 0.0)
+        self.assertEqual(three_quarter["right"][2], 0.0)
+        self.assertGreater(three_quarter["up"][2], 0.0)
+        # Panels are side by side and fill the image width.
+        self.assertEqual(right["rect"][0] + right["rect"][2], three_quarter["rect"][0] - 8)
+        self.assertEqual(three_quarter["rect"][0] + three_quarter["rect"][2], info["image_width"])
+        self.assertEqual(info["projection"], "PERSPECTIVE")
+        self.assertEqual(info["color_type"], "MATERIAL")
+        # Perspective views have a viewer's position, in front of the cube for FRONT.
+        self.assertNotIn("units_per_pixel", front)
+        self.assertLess(front["eye"][1], -1.0)
+        self.assertAlmostEqual(front["eye"][0], 0.0, delta=1e-4)
+        self.assertEqual(info["objects"], ["Cube"])
+        self.assertEqual(info["triangles"], 12)
+        self.assertEqual(info["frame"], 1)
+        self.assertEqual(info["bounds_min"], [-1.0, -1.0, -1.0])
+        self.assertEqual(info["bounds_max"], [1.0, 1.0, 1.0])
+        (material,) = info["materials"]
+        self.assertEqual((material["name"], material["source"]), ("Material", "BASE_COLOR"))
+        # The cube fills the middle of each panel, the corners are background.
+        for view in info["views"]:
+            x, y, width, height = view["rect"]
+            center = self._panel_center_pixel(image, view)
+            corner = self._png_pixel(image, x + 2, y + 2)
+            self.assertGreater(center[0], corner[0] + 40, view["view"])
+
+    def test_render_object_views_as_image_orthographic(self) -> None:
+        image, info = self._call_tool_object_views({
+            "name": "Cube", "views": ["FRONT", "TOP", [0, 0, 1]], "projection": "ORTHOGRAPHIC",
+        })
+        front, top, above = info["views"]
+        self.assertEqual(info["projection"], "ORTHOGRAPHIC")
+        self.assertNotIn("eye", front)
+        # The cube (2 units) takes the panel's width but the margin.
+        self.assertAlmostEqual(front["units_per_pixel"] * front["rect"][2], 2.0 * 1.06, delta=1e-3)
+        self.assertEqual((top["right"], top["up"]), ("+X", "+Y"))
+        # A direction straight up is the same view as TOP.
+        self.assertEqual(above["view"], "[0, 0, 1]")
+        self.assertEqual((above["direction"], above["right"], above["up"]), ("+Z", "+X", "+Y"))
+        # The edge of the cube: inside at 1% of the panel from the margin, outside just past it.
+        x, y, width, height = front["rect"]
+        margin = round(width * 0.06 / 2.12)
+        background = self._png_pixel(image, x + 1, y + height // 2)
+        self.assertGreater(self._png_pixel(image, x + margin + 3, y + height // 2)[0], background[0] + 40)
+        self.assertEqual(self._png_pixel(image, x + margin - 3, y + height // 2)[:3], background[:3])
+
+    def test_render_object_views_as_image_only_target(self) -> None:
+        arguments: dict[str, object] = {"name": "Cube", "views": ["FRONT", "THREE_QUARTER"]}
+        before, _ = self._call_tool_object_views(arguments)
+
+        def code() -> None:
+            import bpy  # type: ignore[import-not-found]
+            cube = bpy.data.objects["Cube"]
+            # Another object between the viewer and the cube, a hidden child, and the selection.
+            bpy.ops.mesh.primitive_cube_add(size=0.5, location=(0.0, -3.0, 0.0))
+            bpy.context.object.name = "Blocker"
+            bpy.ops.mesh.primitive_cube_add(size=0.5, location=(3.0, 0.0, 0.0))
+            hidden = bpy.context.object
+            hidden.name = "HiddenChild"
+            hidden.parent = cube
+            hidden.hide_set(True)
+            bpy.ops.object.select_all(action='DESELECT')
+            bpy.data.objects["Light"].select_set(True)
+            bpy.context.view_layer.objects.active = bpy.data.objects["Light"]
+            result = {'ok': True}  # noqa: F841
+        self._test_tool("execute_blender_code", {"code": _python_fn_body_as_string(code)})
+
+        after, info = self._call_tool_object_views(arguments)
+        self.assertEqual(info["objects"], ["Cube"])
+        self.assertEqual(after, before)
+        data = self._test_tool("execute_blender_code", {
+            "code": (
+                "import bpy\n"
+                "result = {'active': bpy.context.view_layer.objects.active.name,\n"
+                "          'selected': [o.name for o in bpy.context.selected_objects]}\n"
+            ),
+        })
+        self.assertEqual(data["active"], "Light")
+        self.assertEqual(data["selected"], ["Light"])
+
+    def test_render_object_views_as_image_children(self) -> None:
+        def code() -> None:
+            import bpy  # type: ignore[import-not-found]
+            bpy.ops.mesh.primitive_cube_add(size=0.5, location=(2.0, 0.0, 0.0))
+            child = bpy.context.object
+            child.name = "Child"
+            child.parent = bpy.data.objects["Cube"]
+            result = {'ok': True}  # noqa: F841
+        self._test_tool("execute_blender_code", {"code": _python_fn_body_as_string(code)})
+        _, info = self._call_tool_object_views({"name": "Cube", "views": ["FRONT"]})
+        self.assertEqual(info["objects"], ["Cube", "Child"])
+        self.assertEqual(info["triangles"], 24)
+        self.assertEqual(info["bounds_max"][0], 2.25)
+
+    def test_render_object_views_as_image_current_state(self) -> None:
+        # Each call draws the current state: a change made just before shows.
+        _, info = self._call_tool_object_views({"name": "Cube", "views": ["FRONT"]})
+        self.assertEqual(info["bounds_max"][2], 1.0)
+        self._test_tool("execute_blender_code", {
+            "code": (
+                "import bpy\n"
+                "mesh = bpy.data.objects['Cube'].data\n"
+                "for v in mesh.vertices:\n"
+                "    v.co.z *= 2.0\n"
+                "result = {'ok': True}\n"
+            ),
+        })
+        _, info = self._call_tool_object_views({"name": "Cube", "views": ["FRONT"]})
+        self.assertEqual(info["bounds_max"][2], 2.0)
+
+    def test_render_object_views_as_image_colors(self) -> None:
+        def code() -> None:
+            import bpy  # type: ignore[import-not-found]
+            mesh = bpy.data.objects["Cube"].data
+            # A red base color, and a green color attribute.
+            principled = bpy.data.materials["Material"].node_tree.nodes["Principled BSDF"]
+            principled.inputs["Base Color"].default_value = (0.8, 0.02, 0.02, 1.0)
+            attribute = mesh.color_attributes.new("Col", 'FLOAT_COLOR', 'POINT')
+            for value in attribute.data:
+                value.color = (0.02, 0.8, 0.02, 1.0)
+            mesh.color_attributes.active_color = attribute
+            result = {'ok': True}  # noqa: F841
+        self._test_tool("execute_blender_code", {"code": _python_fn_body_as_string(code)})
+
+        for color_type in ("MATERIAL", "ATTRIBUTE", "SINGLE"):
+            image, info = self._call_tool_object_views({"name": "Cube", "views": ["FRONT"], "color_type": color_type})
+            r, g, b = self._panel_center_pixel(image, info["views"][0])[:3]
+            if color_type == "MATERIAL":
+                self.assertGreater(r, g + 80)
+                (material,) = info["materials"]
+                self.assertEqual(material["color"], [0.8, 0.02, 0.02])
+            elif color_type == "ATTRIBUTE":
+                self.assertGreater(g, r + 80)
+                self.assertNotIn("materials", info)
+            else:
+                self.assertLessEqual(max(r, g, b) - min(r, g, b), 2)
+
+        # Without a material, MATERIAL draws gray.
+        self._test_tool("execute_blender_code", {
+            "code": "import bpy\nbpy.data.objects['Cube'].data.materials.clear()\nresult = {'ok': True}\n",
+        })
+        image, info = self._call_tool_object_views({"name": "Cube", "views": ["FRONT"]})
+        r, g, b = self._panel_center_pixel(image, info["views"][0])[:3]
+        self.assertLessEqual(max(r, g, b) - min(r, g, b), 2)
+        self.assertEqual(info["materials"], [])
+
+    def test_render_object_views_as_image_bounds(self) -> None:
+        # Only the top face of the cube: its 2 triangles have their center at Z=1.
+        _, info = self._call_tool_object_views({
+            "name": "Cube", "views": ["TOP"], "bounds_min": [-1.5, -1.5, 0.5], "bounds_max": [1.5, 1.5, 1.5],
+        })
+        self.assertEqual(info["triangles"], 2)
+        self.assertEqual(info["bounds_min"], [-1.5, -1.5, 0.5])
+        self.assertEqual(info["bounds_max"], [1.5, 1.5, 1.5])
+
+    def test_render_object_views_as_image_downscaled(self) -> None:
+        arguments: dict[str, object] = {"name": "Cube", "projection": "ORTHOGRAPHIC"}
+        _, full = self._call_tool_object_views(arguments)
+        _, small = self._call_tool_object_views({**arguments, "size_limit_in_bytes": 8000})
+        self.assertLess(small["image_width"], full["image_width"])
+        scale = small["image_width"] / full["image_width"]
+        self.assertAlmostEqual(
+            small["views"][0]["units_per_pixel"], full["views"][0]["units_per_pixel"] / scale, delta=1e-4,
+        )
+        last = small["views"][-1]["rect"]
+        self.assertLessEqual(abs(last[0] + last[2] - small["image_width"]), 1)
+
+    def test_render_object_views_as_image_error(self) -> None:
+        for arguments, message in (
+                ({"name": "Light"}, "not a mesh"),
+                ({"name": "NonExistent"}, "'NonExistent' not found"),
+                ({"views": [[0, 0, 0]]}, "must not be zero"),
+                ({"views": [[1, 0]]}, "3 finite numbers"),
+                ({"views": ["FRONT", "BACK", "RIGHT", "LEFT", "TOP", "BOTTOM", "THREE_QUARTER"]}, "At most 6 views"),
+                ({"bounds_min": [0.0, 0.0, 0.0]}, "Pass both bounds_min and bounds_max"),
+                ({"bounds_min": [5.0, 5.0, 5.0], "bounds_max": [6.0, 6.0, 6.0]}, "No faces"),
+        ):
+            content = self._call_tool_expect_error("render_object_views_as_image", {"name": "Cube", **arguments})
             self.assertIn(message, str(content[0].get("text", "")))
 
     def test_blmcp_subd_helpers(self) -> None:

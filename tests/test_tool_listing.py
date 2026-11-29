@@ -834,6 +834,149 @@ EXPECTED_TOOLS = [
         }
     },
     {
+        "name": "render_object_views_as_image",
+        "description": "\n"
+        "Draw the mesh object *name* from several angles side by side, returned as a PNG image.\n"
+        "\n"
+        "Use to check how a model looks, e.g. after shaping it: from an angle (``THREE_QUARTER``)\n"
+        "to see what the front and side views hide, with colors to check the coloring.\n"
+        "Only the object and its visible mesh children are drawn (the result after modifiers),\n"
+        "other objects never get in the way. The 3D view, the selection and the active object\n"
+        "are not changed, so there is nothing to restore. Each call draws the current state,\n"
+        "no redraw of the 3D view is needed.\n"
+        "\n"
+        "*views* (at most 6) are named views in object space (``FRONT``, ``BACK``, ``RIGHT``,\n"
+        "``LEFT``, ``TOP``, ``BOTTOM`` as in Blender's numpad views, ``THREE_QUARTER``: front\n"
+        "right, a little above) or directions from the object towards the viewer, e.g.\n"
+        "``[0, -1, 0.3]`` for the front, a little above. Defaults to ``FRONT``, ``RIGHT`` and\n"
+        "``THREE_QUARTER``. Each view is framed to fit the drawn geometry, the up axis is as\n"
+        "close to +Z as possible.\n"
+        "\n"
+        "*projection* is ``PERSPECTIVE`` (the default, a 50 mm lens) or ``ORTHOGRAPHIC``.\n"
+        "*color_type* (as in Solid shading) is ``SINGLE`` (gray), ``MATERIAL`` (the default:\n"
+        "the base color of the material's shader when it's a value, otherwise the viewport\n"
+        "display color) or ``ATTRIBUTE`` (the active color attribute), gray where there is none.\n"
+        "Lighting is simple, textures and shader nodes are not shown: check the final look\n"
+        "with a render or a screenshot.\n"
+        "\n"
+        "*bounds_min* & *bounds_max* (object space, pass both) limit the drawing to a box,\n"
+        "zooming in on details, e.g. a character's head: triangles with their center\n"
+        "outside are not drawn.\n"
+        "\n"
+        "Returns the image followed by JSON info: ``views`` (each view's ``direction``\n"
+        "towards the viewer, screen axes ``right`` & ``up``, ``rect`` in the image: x, y from\n"
+        "the bottom left, width, height, ``units_per_pixel`` when orthographic, the viewer's\n"
+        "position ``eye`` when perspective), ``image_width`` & ``image_height``,\n"
+        "``objects`` drawn, ``triangles`` drawn, ``materials`` (with ``MATERIAL``: name,\n"
+        "linear ``color`` and its ``source``, ``BASE_COLOR`` or ``VIEWPORT``), the scene\n"
+        "``frame``, and the ``bounds_min`` & ``bounds_max`` drawn. ``rect`` and\n"
+        "``units_per_pixel`` match the returned image, also when it was downscaled.\n"
+        "\n"
+        "*size_limit_in_bytes* is the target image size in bytes.\n"
+        "Zero (the default) uses the MCP message size limit.\n",
+        "inputSchema": {
+            "properties": {
+                "name": {
+                    "title": "Name",
+                    "type": "string"
+                },
+                "views": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "anyOf": [
+                                    {
+                                        "enum": [
+                                            "FRONT",
+                                            "BACK",
+                                            "RIGHT",
+                                            "LEFT",
+                                            "TOP",
+                                            "BOTTOM",
+                                            "THREE_QUARTER"
+                                        ],
+                                        "type": "string"
+                                    },
+                                    {
+                                        "items": {
+                                            "type": "number"
+                                        },
+                                        "type": "array"
+                                    }
+                                ]
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": None,
+                    "title": "Views"
+                },
+                "projection": {
+                    "default": "PERSPECTIVE",
+                    "enum": [
+                        "PERSPECTIVE",
+                        "ORTHOGRAPHIC"
+                    ],
+                    "title": "Projection",
+                    "type": "string"
+                },
+                "color_type": {
+                    "default": "MATERIAL",
+                    "enum": [
+                        "SINGLE",
+                        "MATERIAL",
+                        "ATTRIBUTE"
+                    ],
+                    "title": "Color Type",
+                    "type": "string"
+                },
+                "bounds_min": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "type": "number"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": None,
+                    "title": "Bounds Min"
+                },
+                "bounds_max": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "type": "number"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": None,
+                    "title": "Bounds Max"
+                },
+                "size_limit_in_bytes": {
+                    "default": 0,
+                    "title": "Size Limit In Bytes",
+                    "type": "integer"
+                }
+            },
+            "required": [
+                "name"
+            ],
+            "title": "render_object_views_as_imageArguments",
+            "type": "object"
+        }
+    },
+    {
         "name": "render_reference_comparison_as_image",
         "description": "\n"
         "Compare the mesh object *name* with a reference image of the subject, returned as a JPEG image.\n"
