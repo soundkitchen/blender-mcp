@@ -65,14 +65,18 @@ or foot has and where they point, how wide a part is at its base).
    * Proportions in that unit: total height or length, limbs, widths.
    * The width of each part along it (at the base, in the middle, at the end) and the shape of
      its end (e.g. a hand or paw wider than the wrist above it): a part as wide all along as
-     a tube is rarely what the subject has.
+     a tube is rarely what the subject has. For a flat part (a flap, a fin, a wing), also
+     how long its base runs along the body and how thin it is seen edge-on.
    * Characteristic shapes: e.g. how wide a part is at its base and how its tip curves,
      how the body is tilted. Write them as numbers too (e.g. a part's height at its base, in
      the unit), they are what the comparison measures.
    * Positions and directions of features on the surface (eyes, ears, nostrils...): their
      distance to nearby landmarks in the unit (e.g. from the eye's center to the base of the
      muzzle; its height against the top of that base), and which way they face (straight
-     sideways, or partly forward).
+     sideways, or partly forward). Take them from a front or angled photo too, not only
+     from the side, e.g. how far the muzzle reaches in front of the eyes against the
+     distance between the eyes: what lies inside the outline (a face) doesn't show in a side
+     outline.
    * Colors and where they change, when materials are part of the task.
    * The size in meters (the real size, unless the user asked otherwise).
 
@@ -134,9 +138,14 @@ or foot has and where they point, how wide a part is at its base).
    * A feature shaped in the surface (a bump, a socket) faces where the surface does: move
      it along the surface rather than rotating it. A separate object on it (e.g. an eye)
      is placed on the surface the same way, and turned only if its own shape has a front.
-   * For a photo at another angle, or to check colors, take `render_object_views_as_image`
-     from about the same angle (`THREE_QUARTER` or a direction such as `[1, -1, 0.3]`): it
-     draws only the model and leaves the 3D view as it is. Check colors in color, not only
+   * For a photo at another angle (from the front, three-quarter, from above...), or to check
+     colors, take `render_object_views_as_image` from about the same angle (`THREE_QUARTER`
+     or a direction such as `[1, -1, 0.3]`): it draws only the model and leaves the 3D view
+     as it is. Compare with every photo at another angle that shows a part clearly, not only
+     for colors: a side outline that matches can hide a face or a part shaped wrong from
+     the front. Open the photo and the image one after the other and make rows for what
+     differs: where features sit against each other (e.g. in the face), the width of each
+     part's base, the thickness of flat parts. Check colors in color, not only
      in gray: by material (the default `color_type`) or by color attribute (`ATTRIBUTE`).
      A color made with textures or shader nodes isn't drawn (its `source` in `materials`
      is `VIEWPORT`): check it in a render or a screenshot.
@@ -330,7 +339,10 @@ if tried.users == 0:
   (a direction such as `[0, 1, -0.5]`) where parts join there, e.g. the legs, and zoom in
   with `bounds_min`/`bounds_max`. It draws only the model and changes nothing in the 3D
   view, so there is no need to turn the view or hide other objects. With an armature or
-  shape keys, `frames` shows several frames side by side.
+  shape keys, `frames` shows several frames side by side. In each image, check every part
+  against your list rather than whether it looks fine: its base as wide as listed (a part
+  grown from one face is a stalk), a flat part thin seen edge-on, features where the list
+  puts them. What doesn't match is a row of the comparison table (see *References*).
 * `render_reference_comparison_as_image` for the shape against the references, a
   screenshot or render for the final look (see *References*).
 
