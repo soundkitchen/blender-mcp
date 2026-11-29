@@ -834,6 +834,175 @@ EXPECTED_TOOLS = [
         }
     },
     {
+        "name": "render_object_views_as_image",
+        "description": "\n"
+        "Draw the mesh object *name* from several angles side by side, returned as a PNG image.\n"
+        "\n"
+        "Use to check how a model looks, e.g. after shaping it: from an angle (``THREE_QUARTER``)\n"
+        "to see what the front and side views hide, with colors to check the coloring.\n"
+        "Only the object and its visible mesh children are drawn (the result after modifiers),\n"
+        "other objects never get in the way. The 3D view, the selection and the active object\n"
+        "are not changed, so there is nothing to restore. Each call draws the current state,\n"
+        "no redraw of the 3D view is needed.\n"
+        "\n"
+        "*views* (at most 6) are named views in object space (``FRONT``, ``BACK``, ``RIGHT``,\n"
+        "``LEFT``, ``TOP``, ``BOTTOM`` as in Blender's numpad views, ``THREE_QUARTER``: front\n"
+        "right, a little above) or directions from the object towards the viewer, e.g.\n"
+        "``[0, -1, 0.3]`` for the front, a little above. Defaults to ``FRONT``, ``RIGHT`` and\n"
+        "``THREE_QUARTER``. Each view is framed to fit the drawn geometry, the up axis is as\n"
+        "close to +Z as possible.\n"
+        "\n"
+        "*projection* is ``PERSPECTIVE`` (the default, a 50 mm lens) or ``ORTHOGRAPHIC``.\n"
+        "*color_type* (as in Solid shading) is ``SINGLE`` (gray), ``MATERIAL`` (the default:\n"
+        "the base color of the material's shader when it's a value, otherwise the viewport\n"
+        "display color) or ``ATTRIBUTE`` (the active color attribute), gray where there is none.\n"
+        "Lighting is simple, textures and shader nodes are not shown: check the final look\n"
+        "with a render or a screenshot.\n"
+        "\n"
+        "*bounds_min* & *bounds_max* (object space, pass both) limit the drawing to a box,\n"
+        "zooming in on details, e.g. a character's head: triangles with their center\n"
+        "outside are not drawn.\n"
+        "\n"
+        "*frames* (at most 12, and at most 24 panels with the views) draws the object at\n"
+        "each scene frame, one row per frame from the top, e.g. to check a pose or an\n"
+        "animation. Every frame is seen from the same place, in object space: deformations\n"
+        "(an armature, shape keys) show, the object's own movement (its location, rotation)\n"
+        "doesn't. The scene's current frame is restored afterwards, with the animated values\n"
+        "changed without a keyframe (e.g. a bone posed but not keyed). Frame change handlers\n"
+        "run for each frame.\n"
+        "\n"
+        "Returns the image followed by JSON info: ``views`` (each view's ``direction``\n"
+        "towards the viewer, screen axes ``right`` & ``up``, ``rect`` in the image: x, y from\n"
+        "the bottom left, width, height, ``units_per_pixel`` when orthographic, the viewer's\n"
+        "position ``eye`` when perspective), ``image_width`` & ``image_height``,\n"
+        "``objects`` drawn, ``triangles`` drawn, ``materials`` (with ``MATERIAL``: name,\n"
+        "linear ``color`` and its ``source``, ``BASE_COLOR`` or ``VIEWPORT``), the scene's\n"
+        "current ``frame``, and the ``bounds_min`` & ``bounds_max`` drawn. With *frames*,\n"
+        "``frames`` lists each ``frame`` with its row's ``y`` and ``triangles`` (instead of\n"
+        "``triangles``), the ``rect`` of the views are in the first row.\n"
+        "``rect``, ``y`` and ``units_per_pixel`` match the returned image, also when it was\n"
+        "downscaled.\n"
+        "\n"
+        "*size_limit_in_bytes* is the target image size in bytes.\n"
+        "Zero (the default) uses the MCP message size limit.\n",
+        "inputSchema": {
+            "properties": {
+                "name": {
+                    "title": "Name",
+                    "type": "string"
+                },
+                "views": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "anyOf": [
+                                    {
+                                        "enum": [
+                                            "FRONT",
+                                            "BACK",
+                                            "RIGHT",
+                                            "LEFT",
+                                            "TOP",
+                                            "BOTTOM",
+                                            "THREE_QUARTER"
+                                        ],
+                                        "type": "string"
+                                    },
+                                    {
+                                        "items": {
+                                            "type": "number"
+                                        },
+                                        "type": "array"
+                                    }
+                                ]
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": None,
+                    "title": "Views"
+                },
+                "projection": {
+                    "default": "PERSPECTIVE",
+                    "enum": [
+                        "PERSPECTIVE",
+                        "ORTHOGRAPHIC"
+                    ],
+                    "title": "Projection",
+                    "type": "string"
+                },
+                "color_type": {
+                    "default": "MATERIAL",
+                    "enum": [
+                        "SINGLE",
+                        "MATERIAL",
+                        "ATTRIBUTE"
+                    ],
+                    "title": "Color Type",
+                    "type": "string"
+                },
+                "bounds_min": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "type": "number"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": None,
+                    "title": "Bounds Min"
+                },
+                "bounds_max": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "type": "number"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": None,
+                    "title": "Bounds Max"
+                },
+                "frames": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "type": "integer"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": None,
+                    "title": "Frames"
+                },
+                "size_limit_in_bytes": {
+                    "default": 0,
+                    "title": "Size Limit In Bytes",
+                    "type": "integer"
+                }
+            },
+            "required": [
+                "name"
+            ],
+            "type": "object",
+            "title": "render_object_views_as_imageArguments"
+        }
+    },
+    {
         "name": "render_reference_comparison_as_image",
         "description": "\n"
         "Compare the mesh object *name* with a reference image of the subject, returned as a JPEG image.\n"

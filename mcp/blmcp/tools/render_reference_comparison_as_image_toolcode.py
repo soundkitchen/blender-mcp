@@ -156,21 +156,30 @@ _COLOR_MODEL_ONLY = (1.0, 0.2, 0.2)
 _COLOR_REFERENCE_ONLY = (0.2, 0.45, 1.0)
 # Opacity of the colors marking the parts only in the model or only in the reference.
 _DIFFERENCE_OPACITY = 0.5
-# Shading: the ambient part, the rest comes from a light near the viewer.
-_SHADE_AMBIENT = 0.25
+
+
+# @include_begin: _template_mesh_geometry.py
+_SHADE_AMBIENT = 0.0
 
 
 class _Geometry(NamedTuple):
-    """
-    The evaluated triangles of the object and its mesh children, in the object's space.
-    """
-
-    # Triangle corners, ``(N * 3, 3)`` float32.
     positions: _Array
-    # Normals per corner, ``(N * 3, 3)`` float32.
     normals: _Array
-    # Names of the drawn objects.
     objects: list[str]
+
+
+def _read_geometry(obj: _Object) -> _Geometry:
+    return _Geometry(None, None, [])
+
+
+def _shade(
+        geometry: _Geometry,
+        right: list[float],
+        up: list[float],
+        color: tuple[float, float, float],
+) -> _Array:
+    return geometry.positions
+# @include_end
 
 
 class _Part(NamedTuple):
@@ -200,80 +209,9 @@ class _View(NamedTuple):
     depth_range: tuple[float, float]
 
 
-def _read_geometry(obj: _Object) -> _Geometry:
-    """
-    Read the evaluated meshes of *obj* and its visible mesh children (recursively).
-    """
-    import bpy  # pylint: disable=import-error,no-name-in-module
-    import numpy as np  # pylint: disable=import-error
-
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    obj_eval = obj.evaluated_get(depsgraph)
-    world_to_object = obj_eval.matrix_world.inverted()
-    objects = [obj] + [
-        child for child in obj.children_recursive
-        if child.type == 'MESH' and child.visible_get()
-    ]
-    positions = []
-    normals = []
-    names = []
-    for ob in objects:
-        ob_eval = ob.evaluated_get(depsgraph)
-        matrix = world_to_object @ ob_eval.matrix_world
-        normal_matrix = matrix.to_3x3().inverted_safe().transposed()
-        mesh = ob_eval.to_mesh()
-        try:
-            mesh.calc_loop_triangles()
-            tri_count = len(mesh.loop_triangles)
-            if tri_count == 0:
-                continue
-            co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-            mesh.vertices.foreach_get("co", co)
-            corner_verts = np.empty(tri_count * 3, dtype=np.int32)
-            mesh.loop_triangles.foreach_get("vertices", corner_verts)
-            corners = np.empty(tri_count * 3, dtype=np.int32)
-            mesh.loop_triangles.foreach_get("loops", corners)
-            corner_normals = np.empty(len(mesh.corner_normals) * 3, dtype=np.float32)
-            mesh.corner_normals.foreach_get("vector", corner_normals)
-        finally:
-            ob_eval.to_mesh_clear()
-        m = np.array(matrix, dtype=np.float32)
-        n = np.array(normal_matrix, dtype=np.float32)
-        tri_co = co.reshape(-1, 3)[corner_verts]
-        positions.append(tri_co @ m[:3, :3].T + m[:3, 3])
-        tri_normals = corner_normals.reshape(-1, 3)[corners] @ n.T
-        lengths = np.linalg.norm(tri_normals, axis=1, keepdims=True)
-        normals.append(tri_normals / np.maximum(lengths, 1e-12))
-        names.append(ob.name)
-    if not positions:
-        return _Geometry(np.zeros((0, 3), dtype=np.float32), np.zeros((0, 3), dtype=np.float32), names)
-    return _Geometry(
-        np.concatenate(positions).astype(np.float32),
-        np.concatenate(normals).astype(np.float32),
-        names,
-    )
-
-
 def _axis_vector(axis_sign: tuple[int, int]) -> list[float]:
     axis, sign = axis_sign
     return [float(sign) if i == axis else 0.0 for i in range(3)]
-
-
-def _shade(geometry: _Geometry, right: tuple[int, int], up: tuple[int, int]) -> _Array:
-    """
-    Return an RGBA color per corner, lit from near the viewer (above and left of it).
-    """
-    import numpy as np  # pylint: disable=import-error
-
-    toward_viewer = np.cross(_axis_vector(right), _axis_vector(up))
-    light = toward_viewer + 0.6 * np.array(_axis_vector(up)) - 0.4 * np.array(_axis_vector(right))
-    light = light / np.linalg.norm(light)
-    # Both sides are lit: normals of mirrored or open parts may point away.
-    intensity = _SHADE_AMBIENT + (1.0 - _SHADE_AMBIENT) * np.abs(geometry.normals @ light.astype(np.float32))
-    colors = np.empty((len(geometry.positions), 4), dtype=np.float32)
-    colors[:, :3] = intensity[:, None] * np.array(_COLOR_MODEL, dtype=np.float32)
-    colors[:, 3] = 1.0
-    return colors
 
 
 def _draw_model(geometry: _Geometry, view: _View, x: int, y: int, shaded: bool) -> None:
@@ -301,9 +239,8 @@ def _draw_model(geometry: _Geometry, view: _View, x: int, y: int, shaded: bool) 
         gpu.state.depth_mask_set(True)
         if shaded:
             shader = gpu.shader.from_builtin('SMOOTH_COLOR')
-            batch = batch_for_shader(
-                shader, 'TRIS', {"pos": geometry.positions, "color": _shade(geometry, view.right, view.up)},
-            )
+            colors = _shade(geometry, _axis_vector(view.right), _axis_vector(view.up), _COLOR_MODEL)
+            batch = batch_for_shader(shader, 'TRIS', {"pos": geometry.positions, "color": colors})
         else:
             shader = gpu.shader.from_builtin('UNIFORM_COLOR')
             shader.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
