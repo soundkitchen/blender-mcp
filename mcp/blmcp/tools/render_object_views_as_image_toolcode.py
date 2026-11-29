@@ -400,6 +400,89 @@ def _keep_in_bounds(geometry: _Geometry, bounds_min: list[float], bounds_max: li
     )
 
 
+# The data with animation that changing frames evaluates (`bpy.data` collections).
+_ANIMATED_DATA = (
+    "objects", "meshes", "shape_keys", "materials", "armatures", "curves", "lattices", "metaballs",
+    "hair_curves", "pointclouds", "volumes", "grease_pencils", "cameras", "lights", "worlds",
+    "node_groups", "textures", "particles", "speakers", "scenes",
+)
+
+
+def _animated_paths(anim: Any) -> set[str]:
+    """
+    Return the data paths animated by the action and the NLA strips of *anim* (animation data).
+    """
+    from bpy_extras import anim_utils  # pylint: disable=import-error
+
+    pairs = [(anim.action, anim.action_slot)]
+    strips = [strip for track in anim.nla_tracks for strip in track.strips]
+    while strips:
+        strip = strips.pop()
+        pairs.append((strip.action, strip.action_slot))
+        strips.extend(strip.strips)
+    paths: set[str] = set()
+    for action, slot in pairs:
+        if action is None or slot is None:
+            continue
+        channelbag = anim_utils.action_get_channelbag_for_slot(action, slot)
+        if channelbag is not None:
+            paths.update(fcurve.data_path for fcurve in channelbag.fcurves)
+    return paths
+
+
+def _split_path(data_path: str) -> tuple[str, str, bool]:
+    """
+    Split *data_path* into the path of its owner, the property and whether it's an ID property.
+    """
+    if data_path.endswith('"]'):
+        owner, _, key = data_path[:-2].rpartition('["')
+        return owner, key, True
+    owner, _, name = data_path.rpartition(".")
+    return owner, name, False
+
+
+def _animated_values_save() -> list[tuple[Any, str, Any]]:
+    """
+    Return the current values of all animated properties, to restore them after changing frames.
+
+    Changing frames evaluates the animation, overwriting values changed without a keyframe
+    (e.g. a bone posed but not keyed): `_animated_values_restore` writes them back.
+    """
+    import bpy  # pylint: disable=import-error,no-name-in-module
+
+    saved = []
+    for collection_name in _ANIMATED_DATA:
+        for id_data in getattr(bpy.data, collection_name, ()):
+            anim = getattr(id_data, "animation_data", None)
+            if anim is None:
+                continue
+            for data_path in sorted(_animated_paths(anim)):
+                try:
+                    value = id_data.path_resolve(data_path)
+                except ValueError:
+                    continue
+                if hasattr(value, "__len__") and not isinstance(value, str):
+                    value = tuple(value)
+                saved.append((id_data, data_path, value))
+    return saved
+
+
+def _animated_values_restore(saved: list[tuple[Any, str, Any]]) -> None:
+    """
+    Write back the values returned by `_animated_values_save`.
+    """
+    for id_data, data_path, value in saved:
+        owner_path, name, is_id_property = _split_path(data_path)
+        try:
+            owner = id_data.path_resolve(owner_path) if owner_path else id_data
+            if is_id_property:
+                owner[name] = value
+            else:
+                setattr(owner, name, value)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass
+
+
 def main(params: Params) -> Result:
     import base64
     import math
@@ -456,6 +539,7 @@ def main(params: Params) -> Result:
         geometries = [_read_geometry(obj, params.color_type)]
     else:
         frame_orig, subframe_orig = scene.frame_current, scene.frame_subframe
+        animated_values = _animated_values_save()
         geometries = []
         try:
             for frame in frames:
@@ -463,6 +547,7 @@ def main(params: Params) -> Result:
                 geometries.append(_read_geometry(obj, params.color_type))
         finally:
             scene.frame_set(frame_orig, subframe=subframe_orig)
+            _animated_values_restore(animated_values)
     if not any(len(geometry.positions) for geometry in geometries):
         return Result(status="error", message="Object {!r} has no faces to draw".format(obj.name))
     if params.bounds_min is not None and params.bounds_max is not None:

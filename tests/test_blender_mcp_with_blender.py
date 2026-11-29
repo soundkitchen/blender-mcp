@@ -2309,6 +2309,17 @@ class _TestServerMixin:
             else:
                 self.assertLessEqual(max(r, g, b) - min(r, g, b), 2)
 
+        # A material in a slot no face uses isn't listed.
+        self._test_tool("execute_blender_code", {
+            "code": (
+                "import bpy\n"
+                "bpy.data.objects['Cube'].data.materials.append(bpy.data.materials.new('Unused'))\n"
+                "result = {'ok': True}\n"
+            ),
+        })
+        _, info = self._call_tool_object_views({"name": "Cube", "views": ["FRONT"]})
+        self.assertEqual([material["name"] for material in info["materials"]], ["Material"])
+
         # Without a material, MATERIAL draws gray.
         self._test_tool("execute_blender_code", {
             "code": "import bpy\nbpy.data.objects['Cube'].data.materials.clear()\nresult = {'ok': True}\n",
@@ -2328,8 +2339,11 @@ class _TestServerMixin:
                 cube.location.z = z
                 cube.keyframe_insert("location", index=2, frame=frame)
             scene.frame_set(5)
+            # Moved without a keyframe: changing frames overwrites it, the tool restores it.
+            cube.location.z = 7.0
             result = {'location_z': cube.location.z}  # noqa: F841
         before = self._test_tool("execute_blender_code", {"code": _python_fn_body_as_string(code)})
+        self.assertEqual(before["location_z"], 7.0)
 
         image, info = self._call_tool_object_views({
             "name": "Cube", "views": ["FRONT", "TOP"], "projection": "ORTHOGRAPHIC", "frames": [1, 11, 1],
@@ -2369,11 +2383,17 @@ class _TestServerMixin:
                 key.value = value
                 key.keyframe_insert("value", frame=frame)
             bpy.context.scene.frame_set(1)
+            # Changed without a keyframe, restored afterwards.
+            key.value = 0.25
             result = {'ok': True}  # noqa: F841
         self._test_tool("execute_blender_code", {"code": _python_fn_body_as_string(code)})
         image, info = self._call_tool_object_views({
             "name": "Cube", "views": ["FRONT"], "projection": "ORTHOGRAPHIC", "frames": [1, 11],
         })
+        after = self._test_tool("execute_blender_code", {
+            "code": "import bpy\nresult = {'value': bpy.data.objects['Cube'].data.shape_keys.key_blocks['Tall'].value}\n",
+        })
+        self.assertEqual(after["value"], 0.25)
         self.assertEqual(info["bounds_max"][2], 3.0)
         (front,) = info["views"]
         x, _, width, height = front["rect"]
@@ -2384,6 +2404,40 @@ class _TestServerMixin:
         top_second = self._png_pixel(image, x + width // 2, second["y"] + height - height // 8)
         self.assertEqual(top_first[:3], background[:3])
         self.assertGreater(top_second[0], background[0] + 40)
+
+    def test_render_object_views_as_image_frames_unkeyed_pose(self) -> None:
+        # A bone with keyframes, then posed without one: the pose stays after drawing frames.
+        def code() -> None:
+            import bpy  # type: ignore[import-not-found]
+            armature = bpy.data.armatures.new("Rig")
+            rig = bpy.data.objects.new("Rig", armature)
+            bpy.context.collection.objects.link(rig)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode='EDIT')
+            bone = armature.edit_bones.new("Bone")
+            bone.tail = (0.0, 0.0, 1.0)
+            bpy.ops.object.mode_set(mode='OBJECT')
+            pose_bone = rig.pose.bones["Bone"]
+            pose_bone.rotation_mode = 'XYZ'
+            for frame in (1, 11):
+                pose_bone.keyframe_insert("rotation_euler", frame=frame)
+            bpy.context.scene.frame_set(1)
+            pose_bone.rotation_euler.x = 0.5
+            rig["custom"] = 1.0
+            rig.keyframe_insert('["custom"]', frame=1)
+            rig["custom"] = 2.0
+            result = {'ok': True}  # noqa: F841
+        self._test_tool("execute_blender_code", {"code": _python_fn_body_as_string(code)})
+        self._call_tool_object_views({"name": "Cube", "views": ["FRONT"], "frames": [1, 11]})
+        after = self._test_tool("execute_blender_code", {
+            "code": (
+                "import bpy\n"
+                "rig = bpy.data.objects['Rig']\n"
+                "result = {'x': rig.pose.bones['Bone'].rotation_euler.x, 'custom': rig['custom']}\n"
+            ),
+        })
+        self.assertAlmostEqual(after["x"], 0.5, places=6)
+        self.assertEqual(after["custom"], 2.0)
 
     def test_render_object_views_as_image_bounds(self) -> None:
         # Only the top face of the cube: its 2 triangles have their center at Z=1.

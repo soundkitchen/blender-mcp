@@ -40,7 +40,8 @@ def _material_color(material: Any) -> tuple[tuple[float, float, float], str]:
     (``BASE_COLOR``), otherwise the viewport display color (``VIEWPORT``).
     """
     tree = material.node_tree
-    if tree is not None:
+    # Without nodes (before Blender 5.0) the tree is kept but not used.
+    if tree is not None and getattr(material, "use_nodes", True):
         output = tree.get_output_node('ALL')
         if output is not None and output.inputs["Surface"].is_linked:
             shader = output.inputs["Surface"].links[0].from_node
@@ -144,8 +145,10 @@ def _read_colors(
         material_index = np.clip(material_index, 0, len(slots) - 1)
         palette = np.empty((len(slots), 3), dtype=np.float32)
         palette[:] = _COLOR_SINGLE
+        used = set(np.unique(material_index).tolist())
         for index, material in enumerate(slots):
-            if material is None:
+            # Only the materials of drawn faces are listed.
+            if material is None or index not in used:
                 continue
             color, source = _material_color(material)
             palette[index] = color

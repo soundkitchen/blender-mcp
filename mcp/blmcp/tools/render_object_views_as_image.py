@@ -79,7 +79,9 @@ def register(mcp: MCPServer) -> None:
         each scene frame, one row per frame from the top, e.g. to check a pose or an
         animation. Every frame is seen from the same place, in object space: deformations
         (an armature, shape keys) show, the object's own movement (its location, rotation)
-        doesn't. The scene's current frame is restored afterwards.
+        doesn't. The scene's current frame is restored afterwards, with the animated values
+        changed without a keyframe (e.g. a bone posed but not keyed). Frame change handlers
+        run for each frame.
 
         Returns the image followed by JSON info: ``views`` (each view's ``direction``
         towards the viewer, screen axes ``right`` & ``up``, ``rect`` in the image: x, y from
