@@ -863,14 +863,23 @@ EXPECTED_TOOLS = [
         "zooming in on details, e.g. a character's head: triangles with their center\n"
         "outside are not drawn.\n"
         "\n"
+        "*frames* (at most 12, and at most 24 panels with the views) draws the object at\n"
+        "each scene frame, one row per frame from the top, e.g. to check a pose or an\n"
+        "animation. Every frame is seen from the same place, in object space: deformations\n"
+        "(an armature, shape keys) show, the object's own movement (its location, rotation)\n"
+        "doesn't. The scene's current frame is restored afterwards.\n"
+        "\n"
         "Returns the image followed by JSON info: ``views`` (each view's ``direction``\n"
         "towards the viewer, screen axes ``right`` & ``up``, ``rect`` in the image: x, y from\n"
         "the bottom left, width, height, ``units_per_pixel`` when orthographic, the viewer's\n"
         "position ``eye`` when perspective), ``image_width`` & ``image_height``,\n"
         "``objects`` drawn, ``triangles`` drawn, ``materials`` (with ``MATERIAL``: name,\n"
-        "linear ``color`` and its ``source``, ``BASE_COLOR`` or ``VIEWPORT``), the scene\n"
-        "``frame``, and the ``bounds_min`` & ``bounds_max`` drawn. ``rect`` and\n"
-        "``units_per_pixel`` match the returned image, also when it was downscaled.\n"
+        "linear ``color`` and its ``source``, ``BASE_COLOR`` or ``VIEWPORT``), the scene's\n"
+        "current ``frame``, and the ``bounds_min`` & ``bounds_max`` drawn. With *frames*,\n"
+        "``frames`` lists each ``frame`` with its row's ``y`` and ``triangles`` (instead of\n"
+        "``triangles``), the ``rect`` of the views are in the first row.\n"
+        "``rect``, ``y`` and ``units_per_pixel`` match the returned image, also when it was\n"
+        "downscaled.\n"
         "\n"
         "*size_limit_in_bytes* is the target image size in bytes.\n"
         "Zero (the default) uses the MCP message size limit.\n",
@@ -963,6 +972,21 @@ EXPECTED_TOOLS = [
                     "default": None,
                     "title": "Bounds Max"
                 },
+                "frames": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "type": "integer"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": None,
+                    "title": "Frames"
+                },
                 "size_limit_in_bytes": {
                     "default": 0,
                     "title": "Size Limit In Bytes",
@@ -972,8 +996,8 @@ EXPECTED_TOOLS = [
             "required": [
                 "name"
             ],
-            "title": "render_object_views_as_imageArguments",
-            "type": "object"
+            "type": "object",
+            "title": "render_object_views_as_imageArguments"
         }
     },
     {

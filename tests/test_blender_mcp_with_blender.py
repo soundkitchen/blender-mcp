@@ -2318,6 +2318,73 @@ class _TestServerMixin:
         self.assertLessEqual(max(r, g, b) - min(r, g, b), 2)
         self.assertEqual(info["materials"], [])
 
+    def test_render_object_views_as_image_frames(self) -> None:
+        def code() -> None:
+            import bpy  # type: ignore[import-not-found]
+            scene = bpy.context.scene
+            cube = bpy.data.objects["Cube"]
+            # The cube rises from Z=0 to Z=4 between frames 1 and 11, the scene is at frame 5.
+            for frame, z in ((1, 0.0), (11, 4.0)):
+                cube.location.z = z
+                cube.keyframe_insert("location", index=2, frame=frame)
+            scene.frame_set(5)
+            result = {'location_z': cube.location.z}  # noqa: F841
+        before = self._test_tool("execute_blender_code", {"code": _python_fn_body_as_string(code)})
+
+        image, info = self._call_tool_object_views({
+            "name": "Cube", "views": ["FRONT", "TOP"], "projection": "ORTHOGRAPHIC", "frames": [1, 11, 1],
+        })
+        # Duplicates are dropped, the first frame is at the top.
+        self.assertEqual([f["frame"] for f in info["frames"]], [1, 11])
+        first, second = info["frames"]
+        self.assertGreater(first["y"], second["y"])
+        self.assertEqual((first["triangles"], second["triangles"]), (12, 12))
+        self.assertNotIn("triangles", info)
+        front, top = info["views"]
+        self.assertEqual(front["rect"][1], first["y"])
+        self.assertEqual(top["rect"][1], first["y"])
+        # The views fit the object at all frames (the object moves in its parent's space,
+        # not in its own): the same place for both frames.
+        self.assertEqual(info["bounds_min"], [-1.0, -1.0, -1.0])
+        self.assertEqual(info["bounds_max"], [1.0, 1.0, 1.0])
+        self.assertEqual(info["image_height"], 2 * front["rect"][3] + 2 * 28 + 8)
+        # The scene's frame is restored.
+        self.assertEqual(info["frame"], 5)
+        after = self._test_tool("execute_blender_code", {
+            "code": "import bpy\nresult = {'location_z': bpy.data.objects['Cube'].location.z}\n",
+        })
+        self.assertEqual(after["location_z"], before["location_z"])
+
+    def test_render_object_views_as_image_frames_shape(self) -> None:
+        # A shape key animated from 0 to 1 moves the top of the cube up: the frames differ.
+        def code() -> None:
+            import bpy  # type: ignore[import-not-found]
+            cube = bpy.data.objects["Cube"]
+            cube.shape_key_add(name="Basis")
+            key = cube.shape_key_add(name="Tall")
+            for point in key.data:
+                if point.co.z > 0.0:
+                    point.co.z = 3.0
+            for frame, value in ((1, 0.0), (11, 1.0)):
+                key.value = value
+                key.keyframe_insert("value", frame=frame)
+            bpy.context.scene.frame_set(1)
+            result = {'ok': True}  # noqa: F841
+        self._test_tool("execute_blender_code", {"code": _python_fn_body_as_string(code)})
+        image, info = self._call_tool_object_views({
+            "name": "Cube", "views": ["FRONT"], "projection": "ORTHOGRAPHIC", "frames": [1, 11],
+        })
+        self.assertEqual(info["bounds_max"][2], 3.0)
+        (front,) = info["views"]
+        x, _, width, height = front["rect"]
+        # Near the top of each panel: background at frame 1, the cube at frame 11.
+        (first, second) = info["frames"]
+        background = self._png_pixel(image, x + 1, first["y"] + 1)
+        top_first = self._png_pixel(image, x + width // 2, first["y"] + height - height // 8)
+        top_second = self._png_pixel(image, x + width // 2, second["y"] + height - height // 8)
+        self.assertEqual(top_first[:3], background[:3])
+        self.assertGreater(top_second[0], background[0] + 40)
+
     def test_render_object_views_as_image_bounds(self) -> None:
         # Only the top face of the cube: its 2 triangles have their center at Z=1.
         _, info = self._call_tool_object_views({
@@ -2348,6 +2415,9 @@ class _TestServerMixin:
                 ({"views": ["FRONT", "BACK", "RIGHT", "LEFT", "TOP", "BOTTOM", "THREE_QUARTER"]}, "At most 6 views"),
                 ({"bounds_min": [0.0, 0.0, 0.0]}, "Pass both bounds_min and bounds_max"),
                 ({"bounds_min": [5.0, 5.0, 5.0], "bounds_max": [6.0, 6.0, 6.0]}, "No faces"),
+                ({"frames": []}, "at least one frame"),
+                ({"frames": list(range(13))}, "At most 12 frames"),
+                ({"views": ["FRONT", "RIGHT", "TOP"], "frames": list(range(9))}, "At most 24 panels"),
         ):
             content = self._call_tool_expect_error("render_object_views_as_image", {"name": "Cube", **arguments})
             self.assertIn(message, str(content[0].get("text", "")))

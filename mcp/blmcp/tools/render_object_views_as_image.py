@@ -44,6 +44,7 @@ def register(mcp: MCPServer) -> None:
         color_type: ColorTypeName = "MATERIAL",
         bounds_min: list[float] | None = None,
         bounds_max: list[float] | None = None,
+        frames: list[int] | None = None,
         size_limit_in_bytes: int = 0,
     ) -> tuple[Image, str]:
         """
@@ -74,14 +75,23 @@ def register(mcp: MCPServer) -> None:
         zooming in on details, e.g. a character's head: triangles with their center
         outside are not drawn.
 
+        *frames* (at most 12, and at most 24 panels with the views) draws the object at
+        each scene frame, one row per frame from the top, e.g. to check a pose or an
+        animation. Every frame is seen from the same place, in object space: deformations
+        (an armature, shape keys) show, the object's own movement (its location, rotation)
+        doesn't. The scene's current frame is restored afterwards.
+
         Returns the image followed by JSON info: ``views`` (each view's ``direction``
         towards the viewer, screen axes ``right`` & ``up``, ``rect`` in the image: x, y from
         the bottom left, width, height, ``units_per_pixel`` when orthographic, the viewer's
         position ``eye`` when perspective), ``image_width`` & ``image_height``,
         ``objects`` drawn, ``triangles`` drawn, ``materials`` (with ``MATERIAL``: name,
-        linear ``color`` and its ``source``, ``BASE_COLOR`` or ``VIEWPORT``), the scene
-        ``frame``, and the ``bounds_min`` & ``bounds_max`` drawn. ``rect`` and
-        ``units_per_pixel`` match the returned image, also when it was downscaled.
+        linear ``color`` and its ``source``, ``BASE_COLOR`` or ``VIEWPORT``), the scene's
+        current ``frame``, and the ``bounds_min`` & ``bounds_max`` drawn. With *frames*,
+        ``frames`` lists each ``frame`` with its row's ``y`` and ``triangles`` (instead of
+        ``triangles``), the ``rect`` of the views are in the first row.
+        ``rect``, ``y`` and ``units_per_pixel`` match the returned image, also when it was
+        downscaled.
 
         *size_limit_in_bytes* is the target image size in bytes.
         Zero (the default) uses the MCP message size limit.
@@ -93,6 +103,7 @@ def register(mcp: MCPServer) -> None:
             color_type=color_type,
             bounds_min=bounds_min,
             bounds_max=bounds_max,
+            frames=frames,
             size_limit_in_bytes=size_limit_in_bytes,
         )
         response = send_code(toolcode_format_call(_TOOL_CALL, p), strict_json=True)

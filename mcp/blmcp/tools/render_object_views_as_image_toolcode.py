@@ -35,6 +35,8 @@ class Params(NamedTuple):
     color_type: str = "MATERIAL"
     bounds_min: list[float] | None = None
     bounds_max: list[float] | None = None
+    # Scene frames to draw, one row each.
+    frames: list[int] | None = None
     size_limit_in_bytes: int = 0
 
 
@@ -50,6 +52,7 @@ class Result(NamedTuple):
     triangles: int | None = None
     materials: list[dict[str, Any]] | None = None
     frame: int | None = None
+    frames: list[dict[str, Any]] | None = None
     bounds_min: list[float] | None = None
     bounds_max: list[float] | None = None
     message: str | None = None
@@ -107,6 +110,9 @@ def _shade(geometry: _Geometry, right: list[float], up: list[float], color: Any)
 # The direction of ``THREE_QUARTER`` (towards the viewer): in front, to the right and a little above.
 _THREE_QUARTER = (1.0, -1.0, 0.6)
 _VIEWS_MAX = 6
+_FRAMES_MAX = 12
+# The most panels (views times frames) in one image.
+_PANELS_MAX = 24
 # The field of view (radians) of a perspective view: a 50 mm lens on a 36 mm sensor, Blender's default.
 _FIELD_OF_VIEW = 0.6911
 # Room around the drawn geometry, as a fraction of its size.
@@ -115,6 +121,7 @@ _MARGIN = 0.06
 # Image layout in pixels.
 _PANEL_SIZE_MAX = 640
 _IMAGE_WIDTH_MAX = 2400
+_IMAGE_HEIGHT_MAX = 2400
 _PANEL_GAP = 8
 _PANEL_TITLE_HEIGHT = 28
 _FONT_SIZE = 13
@@ -144,6 +151,7 @@ class _Panel(NamedTuple):
     x: int
     y: int
     size: int
+    title: str
     # Object space to eye space, eye space to clip space.
     view_matrix: Any
     projection_matrix: Any
@@ -280,6 +288,7 @@ def _fit_panel(view: _View, points: _Array, x: int, y: int, size: int, perspecti
         x=x,
         y=y,
         size=size,
+        title=view.label,
         view_matrix=_view_matrix(view, eye),
         projection_matrix=projection,
         units_per_pixel=units_per_pixel,
@@ -318,7 +327,7 @@ def _draw_panel(panel: _Panel, geometry: _Geometry) -> None:
 
 def _draw_titles(panels: list[_Panel], image_size: tuple[int, int]) -> None:
     """
-    Draw each panel's view above it, in image pixel space.
+    Draw each panel's title above it, in image pixel space.
     """
     import blf  # pylint: disable=import-error,no-name-in-module
     import gpu  # pylint: disable=import-error,no-name-in-module
@@ -336,12 +345,12 @@ def _draw_titles(panels: list[_Panel], image_size: tuple[int, int]) -> None:
         blf.color(font_id, *_COLOR_TITLE, 1.0)
         for panel in panels:
             blf.position(font_id, panel.x + 8, panel.y + panel.size + 8, 0)
-            blf.draw(font_id, panel.view.label)
+            blf.draw(font_id, panel.title)
 
 
-def _render(geometry: _Geometry, panels: list[_Panel], image_size: tuple[int, int], filepath: str) -> None:
+def _render(rows: list[tuple[_Geometry, list[_Panel]]], image_size: tuple[int, int], filepath: str) -> None:
     """
-    Draw all panels and write the image to *filepath* as a PNG.
+    Draw the panels of all *rows*, each with its geometry, and write the image to *filepath* as a PNG.
     """
     import gpu  # pylint: disable=import-error,no-name-in-module
     import imbuf  # type: ignore[import-not-found]  # pylint: disable=import-error,no-name-in-module
@@ -355,9 +364,11 @@ def _render(geometry: _Geometry, panels: list[_Panel], image_size: tuple[int, in
         with offscreen.bind():
             framebuffer = gpu.state.active_framebuffer_get()
             framebuffer.clear(color=(*_COLOR_BACKGROUND, 1.0), depth=1.0)
-            for panel in panels:
-                _draw_panel(panel, geometry)
-            _draw_titles(panels, image_size)
+            for geometry, panels in rows:
+                if len(geometry.positions):
+                    for panel in panels:
+                        _draw_panel(panel, geometry)
+            _draw_titles([panel for _, panels in rows for panel in panels], image_size)
             pixels = framebuffer.read_color(0, 0, image_width, image_height, 4, 0, 'UBYTE')
     finally:
         offscreen.free()
@@ -397,6 +408,7 @@ def main(params: Params) -> Result:
     import tempfile
 
     import bpy  # pylint: disable=import-error,no-name-in-module
+    import numpy as np  # pylint: disable=import-error
 
     obj = bpy.data.objects.get(params.name)
     if obj is None:
@@ -426,33 +438,77 @@ def main(params: Params) -> Result:
         if bounds is not None and (len(bounds) != 3 or not all(math.isfinite(v) for v in bounds)):
             return Result(status="error", message="bounds_min and bounds_max must be 3 finite numbers (X, Y, Z)")
 
-    geometry = _read_geometry(obj, params.color_type)
-    if not len(geometry.positions):
+    frames: list[int] | None = None
+    if params.frames is not None:
+        if not all(isinstance(f, int) and not isinstance(f, bool) for f in params.frames):
+            return Result(status="error", message="frames must be whole numbers, got {!r}".format(params.frames))
+        frames = list(dict.fromkeys(params.frames))
+        if not frames:
+            return Result(status="error", message="Pass at least one frame, or leave frames out")
+        if len(frames) > _FRAMES_MAX:
+            return Result(status="error", message="At most {:d} frames, got {:d}".format(_FRAMES_MAX, len(frames)))
+        if len(frames) * len(views) > _PANELS_MAX:
+            return Result(status="error", message="At most {:d} panels (views times frames), got {:d}".format(
+                _PANELS_MAX, len(frames) * len(views)))
+
+    scene = bpy.context.scene
+    if frames is None:
+        geometries = [_read_geometry(obj, params.color_type)]
+    else:
+        frame_orig, subframe_orig = scene.frame_current, scene.frame_subframe
+        geometries = []
+        try:
+            for frame in frames:
+                scene.frame_set(frame)
+                geometries.append(_read_geometry(obj, params.color_type))
+        finally:
+            scene.frame_set(frame_orig, subframe=subframe_orig)
+    if not any(len(geometry.positions) for geometry in geometries):
         return Result(status="error", message="Object {!r} has no faces to draw".format(obj.name))
     if params.bounds_min is not None and params.bounds_max is not None:
         bounds_min = [min(a, b) for a, b in zip(params.bounds_min, params.bounds_max)]
         bounds_max = [max(a, b) for a, b in zip(params.bounds_min, params.bounds_max)]
-        geometry = _keep_in_bounds(geometry, bounds_min, bounds_max)
-        if not len(geometry.positions):
+        geometries = [_keep_in_bounds(geometry, bounds_min, bounds_max) for geometry in geometries]
+        if not any(len(geometry.positions) for geometry in geometries):
             return Result(status="error", message="No faces of {!r} inside the bounds".format(obj.name))
-    else:
-        bounds_min = [float(v) for v in geometry.positions.min(axis=0)]
-        bounds_max = [float(v) for v in geometry.positions.max(axis=0)]
+    # Every frame is seen from the same place, the movement shows.
+    points = np.concatenate([geometry.positions for geometry in geometries])
+    if params.bounds_min is None:
+        bounds_min = [float(v) for v in points.min(axis=0)]
+        bounds_max = [float(v) for v in points.max(axis=0)]
 
     perspective = params.projection == "PERSPECTIVE"
-    count = len(views)
-    size = min(_PANEL_SIZE_MAX, (_IMAGE_WIDTH_MAX - _PANEL_GAP * (count - 1)) // count)
-    image_size = (count * size + (count - 1) * _PANEL_GAP, size + _PANEL_TITLE_HEIGHT)
-    panels = [
-        _fit_panel(view, geometry.positions, i * (size + _PANEL_GAP), 0, size, perspective)
+    columns = len(views)
+    row_count = len(geometries)
+    size = min(
+        _PANEL_SIZE_MAX,
+        (_IMAGE_WIDTH_MAX - _PANEL_GAP * (columns - 1)) // columns,
+        (_IMAGE_HEIGHT_MAX - _PANEL_GAP * (row_count - 1)) // row_count - _PANEL_TITLE_HEIGHT,
+    )
+    row_height = size + _PANEL_TITLE_HEIGHT
+    image_size = (columns * size + (columns - 1) * _PANEL_GAP, row_count * row_height + (row_count - 1) * _PANEL_GAP)
+    first_row = [
+        _fit_panel(view, points, i * (size + _PANEL_GAP), 0, size, perspective)
         for i, view in enumerate(views)
     ]
+    rows = []
+    row_ys = []
+    for i, geometry in enumerate(geometries):
+        # The first frame at the top.
+        y = (row_count - 1 - i) * (row_height + _PANEL_GAP)
+        row_ys.append(y)
+        rows.append((geometry, [
+            panel._replace(
+                y=y, title=panel.title if frames is None else "{:s}  frame {:d}".format(panel.title, frames[i]),
+            )
+            for panel in first_row
+        ]))
 
     # Defined by `_template_ortho_views.py`.
     _gpu_ensure()
     with tempfile.TemporaryDirectory(prefix="blmcp_object_views_") as tmpdir:
         filepath = os.path.join(tmpdir, "object_views.png")
-        _render(geometry, panels, image_size, filepath)
+        _render(rows, image_size, filepath)
         size_limit = params.size_limit_in_bytes if params.size_limit_in_bytes > 0 else _IMAGE_SIZE_LIMIT_IN_BYTES
         # Defined by `_template_image_downscale_to_size_limit.py`.
         image_data = _image_downscale_to_size_limit(
@@ -464,7 +520,7 @@ def main(params: Params) -> Result:
     image_width, image_height = struct.unpack(">II", image_data[16:24])
     scale = image_width / image_size[0]
     view_infos = []
-    for panel in panels:
+    for panel in rows[0][1]:
         info: dict[str, Any] = {
             "view": panel.view.label,
             "direction": _axis_or_vector(panel.view.direction),
@@ -477,6 +533,12 @@ def main(params: Params) -> Result:
         if panel.eye is not None:
             info["eye"] = [round(v, 4) for v in panel.eye]
         view_infos.append(info)
+    objects = list(dict.fromkeys(name for geometry in geometries for name in geometry.objects))
+    materials = None
+    if params.color_type == "MATERIAL":
+        materials = list({
+            material["name"]: material for geometry in geometries for material in geometry.materials
+        }.values())
     return Result(
         status="ok",
         image_base64=base64.b64encode(image_data).decode("ascii"),
@@ -485,10 +547,14 @@ def main(params: Params) -> Result:
         projection=params.projection,
         color_type=params.color_type,
         views=view_infos,
-        objects=geometry.objects,
-        triangles=len(geometry.positions) // 3,
-        materials=geometry.materials,
-        frame=bpy.context.scene.frame_current,
+        objects=objects,
+        triangles=len(geometries[0].positions) // 3 if frames is None else None,
+        materials=materials,
+        frame=scene.frame_current,
+        frames=None if frames is None else [
+            {"frame": frame, "y": round(y * scale), "triangles": len(geometry.positions) // 3}
+            for frame, y, geometry in zip(frames, row_ys, geometries)
+        ],
         bounds_min=[round(v, 6) for v in bounds_min],
         bounds_max=[round(v, 6) for v in bounds_max],
     )
