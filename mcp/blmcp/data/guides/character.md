@@ -339,7 +339,7 @@ if tried.users == 0:
   (a direction such as `[0, 1, -0.5]`) where parts join there, e.g. the legs, and zoom in
   with `bounds_min`/`bounds_max`. It draws only the model and changes nothing in the 3D
   view, so there is no need to turn the view or hide other objects. With an armature or
-  shape keys, `frames` shows several frames side by side. In each image, check every part
+  shape keys, `frames` shows several frames, one row each. In each image, check every part
   against your list rather than whether it looks fine: its base as wide as listed (a part
   grown from one face is a stalk), a flat part thin seen edge-on, features where the list
   puts them. What doesn't match is a row of the comparison table (see *References*).
