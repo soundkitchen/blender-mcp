@@ -27,7 +27,8 @@ def register(mcp: MCPServer) -> None:
         """
         Execute Python code in the connected Blender instance.
 
-        The code runs in Blender's Python environment with full access to ``bpy``.
+        Each call runs in a fresh Python namespace. Import the modules you need
+        in every call. For example, include ``import bpy`` before using ``bpy``.
         To return data, assign a JSON-serialisable dict to a variable named ``result``.
         Deferred completion via ``check_is_finished`` is only supported by the
         interactive addon server, and is rejected in background mode.
